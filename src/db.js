@@ -49,6 +49,18 @@ db.version(2).stores({
   for (const r of refs.values()) await records.put(r);
 });
 
+// Version 3 (stage 3a): sample points, traps and trap emptyings (entries) and the samples of a point (rows).
+db.version(3).stores({
+  kv: 'key',
+  visits: 'visit_uuid, created_at',
+  deletions: 'item_uuid',
+  records: 'record_uuid, created_at, visit_uuid',
+  photos: 'uuid, owner_uuid',
+  results: 'test',
+  entries: 'entry_uuid, visit_uuid, form_id, created_at, trap_uuid',
+  rows: 'row_uuid, parent_uuid',
+});
+
 export async function getKV(key, fallback = null) {
   const row = await db.kv.get(key);
   return row ? row.value : fallback;
@@ -67,13 +79,13 @@ export function uuid() {
   return crypto.randomUUID();
 }
 
-// Next readable reference with the device letter: W-0001 (records), W-V0001 (visits)
+// Next readable reference with the device letter: W-0001 (records), W-V0001 (visits), W-F0001 (form entries)
 export async function nextRef(kind) {
   const letter = await getKV('device', 'W');
   const key = `counter_${kind}`;
   const n = (await getKV(key, 0)) + 1;
   await setKV(key, n);
-  const prefix = kind === 'visit' ? 'V' : kind === 'entry' ? 'F' : '';
+  const prefix = kind === 'visit' ? 'V' : kind === 'form' ? 'F' : '';
   return `${letter}-${prefix}${String(n).padStart(4, '0')}`;
 }
 

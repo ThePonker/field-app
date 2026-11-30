@@ -16,6 +16,7 @@ export async function renderMore(el, { view = 'menu' } = {}) {
   const lists = JSON.parse((await getKV('pack_lists.json')) || '{"method":[]}');
   const usual = await getKV('usual_methods', []);
   const defRec = await getKV('default_recorder', '');
+  const wait8 = !!(await getKV('wait_for_8', false));
   el.innerHTML = `
     <h2>More</h2>
     ${nav.state.update ? '<p><button class="primary" id="do-update">Update ready – tap to update now</button></p>' : ''}
@@ -25,6 +26,9 @@ export async function renderMore(el, { view = 'menu' } = {}) {
     <label>Default recorder</label>
     <input type="text" id="def-rec" list="people" value="${esc(defRec)}" autocomplete="off">
     <datalist id="people">${(people.recorders || []).map((r) => `<option value="${esc(r)}">`).join('')}</datalist>
+    <h3>Recording</h3>
+    <label class="check"><input type="checkbox" id="wait8" ${wait8 ? 'checked' : ''}> Wait for 8 figures</label>
+    <p class="note">When on, a new record waits for a GPS fix of ±10 m or better before Save is allowed (or you can save at the figures you have).</p>
     <h3>Usual methods <span class="note">(shown first, in this order)</span></h3>
     <div id="usual">${usual.map((m, i) => `<div class="row"><span>${esc(m)}</span>
       <button data-up="${i}" ${i ? '' : 'disabled'}>↑</button><button data-rm="${i}">Remove</button></div>`).join('') || '<p class="note">None chosen.</p>'}</div>
@@ -34,6 +38,7 @@ export async function renderMore(el, { view = 'menu' } = {}) {
     <p class="note">App version ${__APP_VERSION__} · ${navigator.onLine ? 'online' : 'offline'}</p>`;
   const $ = (s) => el.querySelector(s);
   $('#device').onchange = (e) => setKV('device', e.target.value);
+  $('#wait8').onchange = (e) => setKV('wait_for_8', e.target.checked);
   $('#def-rec').onchange = (e) => setKV('default_recorder', e.target.value.trim());
   $('#add-method').onchange = async (e) => { if (e.target.value) { await setKV('usual_methods', [...usual, e.target.value]); renderMore(el, {}); } };
   el.querySelectorAll('[data-rm]').forEach((b) => { b.onclick = async () => { await setKV('usual_methods', usual.filter((_, i) => i !== +b.dataset.rm)); renderMore(el, {}); }; });

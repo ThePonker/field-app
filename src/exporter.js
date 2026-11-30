@@ -4,6 +4,7 @@ import { zipSync, strToU8 } from 'fflate';
 import { db, getKV, setKV, recordResult } from './db.js';
 import { isChanged } from './store.js';
 import { localStamp, offsetStamp, fileStamp } from './util.js';
+import { formFiles } from './export_forms.js';
 
 const RECORD_COLS = ['record_uuid', 'record_ref', 'visit_uuid', 'device', 'mode', 'project_name', 'client',
   'site_name', 'date', 'time', 'species_name', 'species_tvk', 'common_name', 'order_name', 'family', 'taxon_rank',
@@ -30,12 +31,17 @@ export function csv(cols, rows) {
 const asLocal = (t) => (/Z$|\.\d+/.test(t || '') ? localStamp(new Date(t)) : t || '');   // stage-1 photos had UTC stamps
 
 // What would go: scope null = everything new or changed since the last export; otherwise { visit: uuid }.
+// Records, entries (points, traps, emptyings) and rows (samples) follow the same rules.
 export async function select(scope = null) {
   const allVisits = await db.visits.toArray(), allRecs = await db.records.toArray(), allPhotos = await db.photos.toArray();
-  let recs, photos, deletions, visitIds;
+  const allEntries = await db.entries.toArray(), allRows = await db.rows.toArray();
+  const rowVisit = new Map(allEntries.map((e) => [e.entry_uuid, e.visit_uuid]));
+  let recs, ents, rows, photos, deletions, visitIds;
   if (scope?.visit) {
     recs = allRecs.filter((r) => r.visit_uuid === scope.visit);
-    const ids = new Set(recs.map((r) => r.record_uuid));
+    ents = allEntries.filter((e) => e.visit_uuid === scope.visit);
+    rows = allRows.filter((r) => rowVisit.get(r.parent_uuid) === scope.visit);
+    const ids = new Set([...recs.map((r) => r.record_uuid), ...ents.map((e) => e.entry_uuid), ...rows.map((r) => r.row_uuid)]);
     photos = allPhotos.filter((p) => ids.has(p.owner_uuid));
     deletions = [];
     visitIds = new Set([scope.visit]);
@@ -43,14 +49,17 @@ export async function select(scope = null) {
     photos = allPhotos.filter((p) => p.exported_at == null);
     const owners = new Set(photos.map((p) => p.owner_uuid));
     recs = allRecs.filter((r) => isChanged(r) || owners.has(r.record_uuid));
+    ents = allEntries.filter((e) => isChanged(e) || owners.has(e.entry_uuid));
+    rows = allRows.filter((r) => isChanged(r) || owners.has(r.row_uuid));
     deletions = (await db.deletions.toArray()).filter((d) => d.exported_at == null);
-    visitIds = new Set([...allVisits.filter(isChanged).map((v) => v.visit_uuid), ...recs.map((r) => r.visit_uuid)]);
+    visitIds = new Set([...allVisits.filter(isChanged).map((v) => v.visit_uuid), ...recs.map((r) => r.visit_uuid), ...ents.map((e) => e.visit_uuid),
+      ...rows.map((r) => rowVisit.get(r.parent_uuid))]);
   }
   const visits = allVisits.filter((v) => visitIds.has(v.visit_uuid));
-  return { visits, recs, photos, deletions, allPhotos };
+  return { visits, recs, ents, rows, photos, deletions, allPhotos, allEntries, allVisits };
 }
 
-export const isEmpty = (s) => !s.visits.length && !s.recs.length && !s.photos.length && !s.deletions.length;
+export const isEmpty = (s) => !s.visits.length && !s.recs.length && !s.ents.length && !s.rows.length && !s.photos.length && !s.deletions.length;
 
 // Build the package as a set of named files.
 export async function buildFiles(scope = null) {
@@ -63,8 +72,11 @@ export async function buildFiles(scope = null) {
   for (const p of sel.allPhotos) photosOf.set(p.owner_uuid, [...(photosOf.get(p.owner_uuid) || []), p]);
   const now = new Date();
   const files = {};
-  const photoRows = photos.map((p) => ({ photo_uuid: p.uuid, file_name: p.file_name, owner_type: 'record', owner_uuid: p.owner_uuid,
-    question_name: '', taken_at: asLocal(p.taken_at), lat: recBy.get(p.owner_uuid)?.lat, lon: recBy.get(p.owner_uuid)?.lon }));
+  const entBy = new Map(sel.allEntries.map((e) => [e.entry_uuid, e]));
+  const rowBy = new Map(sel.rows.map((r) => [r.row_uuid, entBy.get(r.parent_uuid)]));
+  const placeOf = (p) => recBy.get(p.owner_uuid) || entBy.get(p.owner_uuid) || rowBy.get(p.owner_uuid);
+  const photoRows = photos.map((p) => ({ photo_uuid: p.uuid, file_name: p.file_name, owner_type: p.owner_type || 'record', owner_uuid: p.owner_uuid,
+    question_name: p.owner_type && p.owner_type !== 'record' ? 'photo' : '', taken_at: asLocal(p.taken_at), lat: placeOf(p)?.lat, lon: placeOf(p)?.lon }));
   for (const p of photos) files[`photos/${p.file_name}`] = new Uint8Array(await p.blob.arrayBuffer());
   const recRows = recs.sort((a, b) => a.created_at.localeCompare(b.created_at)).map((r) => {
     const v = visitBy.get(r.visit_uuid) || {};
@@ -73,20 +85,23 @@ export async function buildFiles(scope = null) {
       site_name: v.site_name, date: v.date, vice_county: '', vc_number: '', photo_files: own.map((p) => p.file_name).join('; ') };
   });
   const scopeText = scope?.visit ? `re-export of visit ${visitBy.get(scope.visit)?.visit_ref}` : 'since last export';
-  const counts = { visits: visits.length, records: recs.length, form_entries: 0, repeat_rows: 0, photos: photoRows.length, deletions: deletions.length };
+  const lists = JSON.parse((await getKV('pack_lists.json')) || '{}');
+  const forms = formFiles(sel, photosOf, lists);
+  Object.assign(files, forms.files);
+  const counts = { visits: visits.length, records: recs.length, form_entries: sel.ents.length, repeat_rows: sel.rows.length, photos: photoRows.length, deletions: deletions.length };
   const manifest = { format: 'flauna-field-export', format_version: 1, app_version: __APP_VERSION__, device,
     export_uuid: crypto.randomUUID(), exported_at: offsetStamp(now), scope: scopeText,
-    uksi_pack_date: (await getKV('pack_manifest'))?.uksi_db_date || '', forms: [], counts };
+    uksi_pack_date: (await getKV('pack_manifest'))?.uksi_db_date || '', forms: forms.forms, counts };
   files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));
   files['visits.csv'] = csv(VISIT_COLS, visits.sort((a, b) => a.created_at.localeCompare(b.created_at)));
   files['records.csv'] = csv(RECORD_COLS, recRows);
   files['photos.csv'] = csv(PHOTO_COLS, photoRows);
   if (deletions.length) files['deletions.csv'] = csv(DELETION_COLS, deletions);
-  files['points.geojson'] = strToU8(JSON.stringify({ type: 'FeatureCollection', features: recRows
+  files['points.geojson'] = strToU8(JSON.stringify({ type: 'FeatureCollection', features: [...recRows
     .filter((r) => r.lat !== '' && r.lat != null).map((r) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
-      properties: { kind: 'record', ref: r.record_ref, name: r.species_name, grid_ref: r.grid_ref } })) }));
+      properties: { kind: 'record', ref: r.record_ref, name: r.species_name, grid_ref: r.grid_ref } })), ...forms.geo] }));
   return { name: `Field_${device}_${fileStamp(now)}.zip`, files, counts, scope: scopeText, builtAt: now.getTime(),
-    marks: { visits: visits.map((v) => v.visit_uuid), records: recs.map((r) => r.record_uuid),
+    marks: { visits: visits.map((v) => v.visit_uuid), records: recs.map((r) => r.record_uuid), entries: sel.ents.map((e) => e.entry_uuid), rows: sel.rows.map((r) => r.row_uuid),
       photos: photos.map((p) => p.uuid), deletions: deletions.map((d) => d.item_uuid) } };
 }
 
@@ -95,6 +110,8 @@ export async function markExported(b) {
   const at = b.builtAt;
   await db.visits.where('visit_uuid').anyOf(b.marks.visits).modify({ exported_at: at });
   await db.records.where('record_uuid').anyOf(b.marks.records).modify({ exported_at: at });
+  await db.entries.where('entry_uuid').anyOf(b.marks.entries).modify({ exported_at: at });
+  await db.rows.where('row_uuid').anyOf(b.marks.rows).modify({ exported_at: at });
   await db.photos.where('uuid').anyOf(b.marks.photos).modify({ exported_at: at });
   await db.deletions.where('item_uuid').anyOf(b.marks.deletions).modify({ exported_at: at });
   await setKV('last_exported', new Date(at).toISOString());

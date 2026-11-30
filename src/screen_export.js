@@ -6,13 +6,16 @@ import * as store from './store.js';
 import * as exporter from './exporter.js';
 import { esc, fmtDate, fmtWhen } from './util.js';
 
+// "point/trap entries" and samples, only when there are some
+const extras = (ents, rows) => `${ents ? `, ${ents} point/trap entr(ies)` : ''}${rows ? `, ${rows} sample(s)` : ''}`;
+
 export async function renderExport(el, params = {}) {
   const sel = await exporter.select();
   const visits = await db.visits.orderBy('created_at').reverse().toArray();
   const last = await getKV('last_exported');
   const offer = await getKV('clear_offer');
   const pick = params.visit || (await getKV('open_visit')) || visits[0]?.visit_uuid;
-  const waiting = `${sel.visits.length} visit(s), ${sel.recs.length} record(s), ${sel.photos.length} photo(s), ${sel.deletions.length} deletion(s)`;
+  const waiting = `${sel.visits.length} visit(s), ${sel.recs.length} record(s), ${sel.photos.length} photo(s), ${sel.deletions.length} deletion(s)${extras(sel.ents.length, sel.rows.length)}`;
   el.innerHTML = `
     <h2>Export</h2>
     <p>New or changed since the last export: <b id="waiting">${waiting}</b>.<br>
@@ -38,7 +41,7 @@ export async function renderExport(el, params = {}) {
   const reScope = () => ({ visit: el.querySelector('#re-visit').value });
   el.querySelector('#re-b').onclick = () => run('B', reScope());
   el.querySelector('#re-c').onclick = () => run('C', reScope());
-  if (params.done) log(`Exported ${params.done.name}: ${params.done.counts.visits} visit(s), ${params.done.counts.records} record(s), ${params.done.counts.photos} photo(s), ${params.done.counts.deletions} deletion(s).`);
+  if (params.done) log(`Exported ${params.done.name}: ${params.done.counts.visits} visit(s), ${params.done.counts.records} record(s), ${params.done.counts.photos} photo(s), ${params.done.counts.deletions} deletion(s)${extras(params.done.counts.form_entries, params.done.counts.repeat_rows)}.`);
   if (offer) await renderOffer(el.querySelector('#clear-box'), el);
   await nav.state.banner?.();
 }
@@ -50,11 +53,13 @@ async function renderOffer(box, el) {
     <p><button id="arrived">Yes, they have arrived</button><button id="not-yet">Not yet</button></p><div id="clear-list"></div>`;
   box.querySelector('#not-yet').onclick = () => { box.innerHTML = '<p class="note">Fine. The question stays here on the Export screen.</p>'; };
   box.querySelector('#arrived').onclick = async () => {
-    const cand = await store.clearableVisits();
+    const { offer: cand, kept } = await store.clearableVisits();
     const list = box.querySelector('#clear-list');
-    if (!cand.length) { list.innerHTML = '<p class="note">Nothing to clear: every visit is open, or changed since it was exported.</p>'; return; }
+    const keptHtml = kept.length ? `<p>Kept on the phone:</p><ul id="kept-list">${kept.map((c) => `<li>${esc(c.visit.visit_ref)} · ${fmtDate(c.visit.date)} · ${esc(c.visit.site_name)}: <b>keeps traps still out</b></li>`).join('')}</ul>` : '';
+    if (!cand.length) { list.innerHTML = `<p class="note">Nothing to clear: every visit is open, still has traps out, or changed since it was exported.</p>${keptHtml}`; return; }
+    const what = (c) => `${c.records} record(s), ${c.photos} photo(s)${extras(c.entries, c.samples)}`;
     list.innerHTML = `<p>These visits are fully exported and unchanged since. Clearing removes them from this phone only; they stay in Observatum.</p>
-      <ul>${cand.map((c) => `<li>${esc(c.visit.visit_ref)} · ${fmtDate(c.visit.date)} · ${esc(c.visit.site_name)}: ${c.records} record(s), ${c.photos} photo(s)</li>`).join('')}</ul>
+      <ul>${cand.map((c) => `<li>${esc(c.visit.visit_ref)} · ${fmtDate(c.visit.date)} · ${esc(c.visit.site_name)}: ${what(c)}</li>`).join('')}</ul>${keptHtml}
       <p><button class="danger" id="clear-go">Clear exported visits from this phone</button></p>`;
     list.querySelector('#clear-go').onclick = async () => {
       const recs = cand.reduce((a, c) => a + c.records, 0), ph = cand.reduce((a, c) => a + c.photos, 0);

@@ -3,9 +3,9 @@ import { db, getKV } from './db.js';
 import * as nav from './nav.js';
 import * as store from './store.js';
 import * as species from './species.js';
-import * as gps from './gps.js';
 import * as camera from './camera.js';
-import { parseTyped } from './typedref.js';
+import { placeHtml, initPlace } from './placepicker.js';
+import { getFieldLocks, setFieldLocks, PADS, padLabel } from './fieldlocks.js';
 import { esc, datalist, options } from './util.js';
 
 const FALLBACK = { sex: ['Female', 'Male', 'Mixed', 'Not recorded'], stage: ['Adult'], method: ['Field Observation'], certainty: ['Certain', 'Likely', 'Uncertain'] };
@@ -39,21 +39,22 @@ export async function renderRecord(el, params = {}) {
   const L = await lists();
   const usual = (await getKV('usual_methods', [])).filter((m) => L.method.includes(m));
   const pre = params.prefill || {};
-  const src = rec || pre;
   const people = (await getKV('pack_people.json')) ? JSON.parse(await getKV('pack_people.json')) : { recorders: [], determiners: [] };
-  const defStage = src.stage ?? (await getKV('last_stage')) ?? 'Adult';
-  const defMethod = src.method ?? (await getKV('last_method')) ?? 'Field Observation';
+  // A new record starts each field from: the carried record (Save + other sex), else its padlock, else the usual default.
+  const locks = rec ? {} : await getFieldLocks(visit.visit_uuid);
+  const init = (f, dflt) => (rec ? rec[f] : pre[f] !== undefined ? pre[f] : f in locks ? locks[f] : dflt) ?? dflt;
+  const defStage = init('stage', (await getKV('last_stage')) ?? 'Adult');
+  const defMethod = init('method', (await getKV('last_method')) ?? 'Field Observation');
+  const wait8 = !!(await getKV('wait_for_8', false));
   const st = {
     picked: rec ? (rec.species_tvk ? { name: rec.species_name, tvk: rec.species_tvk, common: rec.common_name, order: rec.order_name,
       family: rec.family, rank: rec.taxon_rank, label: rec.species_name } : null) : pre.picked || null,
     unident: rec ? !!rec.unidentified : false,
-    fixed: rec ? { gridref: rec.grid_ref, precision: rec.gridref_precision_m, source: rec.gridref_source, lat: rec.lat, lon: rec.lon, acc: rec.gps_accuracy_m }
-      : pre.fixed || null,
-    fix: null,
   };
+  const fixed0 = rec ? { gridref: rec.grid_ref, precision: rec.gridref_precision_m, source: rec.gridref_source, lat: rec.lat, lon: rec.lon, acc: rec.gps_accuracy_m }
+    : pre.fixed || null;
   const photos = rec ? await store.recordPhotos(rec.record_uuid) : [];
   const trapOpts = await earlierValues(visit, 'sub_location');
-  const trapNos = await earlierValues(visit, 'trap_number');
   const methodList = [...usual, ...L.method.filter((m) => !usual.includes(m))];
   el.innerHTML = `
     <p><button id="back">‹ ${esc(visit.visit_ref)}</button></p>
@@ -70,31 +71,22 @@ export async function renderRecord(el, params = {}) {
     <p id="sp-picked"></p>
     <div class="grid2">
       <div><label>No. (blank = present)</label><input type="number" id="qty" min="1" step="1" inputmode="numeric" value="${esc(rec ? rec.quantity : '')}"></div>
-      <div><label>Sex</label><select id="sex">${options(L.sex, src.sex || '', '–')}</select></div>
-      <div><label>Stage</label><select id="stage">${options(L.stage, defStage)}</select></div>
-      <div><label>Certainty</label><select id="certainty">${options(L.certainty, src.certainty || 'Certain')}</select></div>
+      <div>${padLabel('Sex', 'sex', 'sex', !rec)}<select id="sex">${options(L.sex, init('sex', '') || '', '–')}</select></div>
+      <div>${padLabel('Stage', 'stage', 'stage', !rec)}<select id="stage">${options(L.stage, defStage)}</select></div>
+      <div>${padLabel('Certainty', 'certainty', 'certainty', !rec)}<select id="certainty">${options(L.certainty, init('certainty', 'Certain') || 'Certain')}</select></div>
     </div>
-    <label>Method</label>
+    ${padLabel('Method', 'method', 'method', !rec)}
     <select id="method">${options(methodList, defMethod)}</select>
-    <label>Sub-location</label>
-    <input type="text" id="subloc" list="subloc-list" autocomplete="off" value="${esc(src.sub_location || '')}">
+    ${padLabel('Sub-location', 'sub_location', 'subloc', !rec)}
+    <input type="text" id="subloc" list="subloc-list" autocomplete="off" value="${esc(init('sub_location', ''))}">
     ${datalist('subloc-list', trapOpts)}
-    <label>Trap no.</label>
-    <input type="text" id="trapno" list="trapno-list" autocomplete="off" value="${esc(src.trap_number || '')}">
-    ${datalist('trapno-list', trapNos)}
     <h3>Where</h3>
-    <div class="fix" id="fix">–</div>
-    <p class="note" id="fix-note">Waiting for GPS…</p>
-    <p><button id="use-gps" hidden>Use GPS now</button></p>
-    <label>Or type a grid ref</label>
-    <input type="text" id="typed" autocomplete="off" autocapitalize="characters" placeholder="e.g. SU7453 or SU74235385">
-    <p class="bad" id="typed-msg"></p>
-    <label>Determiner</label>
-    <input type="text" id="determiner" list="det-list" autocomplete="off" value="${esc(rec ? rec.determiner : (pre.determiner ?? visit.recorder ?? ''))}">
+    ${placeHtml()}
+    ${padLabel('Determiner', 'determiner', 'determiner', !rec)}
+    <input type="text" id="determiner" list="det-list" autocomplete="off" value="${esc(init('determiner', visit.recorder ?? ''))}">
     ${datalist('det-list', [...(people.determiners || []), ...(people.recorders || [])])}
-    <label>Comment</label>
-    <textarea id="comment" rows="3">${esc(rec?.comment || '')}</textarea>
-    <label class="check"><input type="checkbox" id="keep" ${rec?.keep_flag ? 'checked' : ''}> Keep</label>
+    ${padLabel('Comment', 'comment', 'comment', !rec)}
+    <textarea id="comment" rows="3">${esc(init('comment', '') || '')}</textarea>
     <h3>Photos</h3>
     <div class="photos" id="photos">${photos.map((p) => `<figure><img src="${URL.createObjectURL(p.blob)}" alt="${esc(p.file_name)}">
       <button data-del-photo="${esc(p.uuid)}">Remove</button></figure>`).join('')}</div>
@@ -102,6 +94,7 @@ export async function renderRecord(el, params = {}) {
     <p class="bad" id="msg"></p>
     <p><button class="primary" id="save">Save</button>
        ${rec ? '' : '<button id="save-other" class="primary">Save + other sex</button>'}</p>
+    <p><button id="save-low" class="small" hidden></button></p>
     ${rec ? '<p><button class="danger" id="del-rec">Delete record</button></p>' : ''}
     <div class="log" id="rec-log"></div>`;
   const $ = (s) => el.querySelector(s);
@@ -133,68 +126,82 @@ export async function renderRecord(el, params = {}) {
     });
   };
 
-  // ---- place: live GPS until a fixed place (typed, carried over, or the saved one) is in use
-  const showFix = () => {
-    const f = st.fixed || st.fix;
-    $('#fix').textContent = f?.gridref || (st.fix && !st.fix.gridref ? 'no grid ref' : '–');
-    $('#use-gps').hidden = !st.fixed;
-    if (st.fixed) $('#fix-note').textContent = `${st.fixed.source === 'GPS' ? 'GPS' : st.fixed.source} · ${st.fixed.precision} m square${pre.fromRef ? ` · same place as ${pre.fromRef}` : ''}`;
+  // ---- place (shared with sample points and traps: placepicker.js)
+  // "Wait for 8 figures" (More): a new, unlocked record with no typed ref waits for a ±10 m fix, or is saved at the current figures
+  let place = null;
+  const waiting = () => wait8 && !rec && !place.st.lock && !place.st.fixed && !$('#typed').value.trim() && !!place.st.best?.gridref && place.st.best.acc > 10;
+  const showSave = () => {
+    if (!place) return;
+    const w = waiting();
+    $('#save').textContent = w ? `Waiting for 8 figures (±${place.st.best.acc} m)…` : 'Save';
+    $('#save').disabled = w;
+    if ($('#save-other')) $('#save-other').disabled = w;
+    $('#save-low').hidden = !w;
+    if (w) $('#save-low').textContent = `Save at ${place.st.best.precision === 100 ? 6 : 4} figures`;
   };
-  showFix();
-  gps.start((fix) => {
-    st.fix = fix;
-    if (!st.fixed) $('#fix-note').textContent = `±${fix.acc} m · ${fix.precision} m square · ${fix.lat}, ${fix.lon}`;
-    showFix();
-  }, (err) => { $('#fix-note').textContent = `GPS: ${err.message}`; }, (fix) => {
-    $('#fix-note').innerHTML = `<b class="bad">Location is set to Approximate (±${fix.acc} m).</b>
-      Grid refs are refused. Long-press the app icon → App info → Permissions → Location → turn on “Use precise location”.`;
-  });
-  $('#use-gps').onclick = () => { st.fixed = null; pre.fromRef = ''; $('#fix-note').textContent = 'Using GPS'; showFix(); };
+  place = await initPlace(el, { visit, fixed: fixed0, fromRef: pre.fromRef || '', useLock: !rec, onChange: showSave });
+  place.refresh();
+  place.start();
+
+  // ---- field padlocks (new records only)
+  const showPad = (f) => {
+    const b = $(`#pad-${f}`), on = f in locks;
+    b.textContent = on ? '🔒' : '🔓';
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  };
+  for (const f of Object.keys(PADS)) {
+    const b = $(`#pad-${f}`);
+    if (!b) continue;
+    showPad(f);
+    b.onclick = async () => {
+      if (f in locks) delete locks[f]; else locks[f] = $(PADS[f]).value.trim();
+      await setFieldLocks(visit.visit_uuid, locks);
+      showPad(f);
+    };
+  }
 
   // ---- save
   async function persist() {
     const msg = (t) => { $('#msg').textContent = t; return null; };
-    $('#typed-msg').textContent = '';
+    place.clearMsg();
     if (!st.unident && !st.picked) return msg('Pick a species, or tick Unidentified.');
     const q = $('#qty').value.trim();
     if (q && !(/^\d+$/.test(q) && +q >= 1)) return msg('No. must be a whole number, or blank for present.');
-    let loc = null;
-    const typed = $('#typed').value.trim();
-    if (typed) {
-      const t = parseTyped(typed);
-      if (t.error) { $('#typed-msg').textContent = t.error; return msg('Fix the grid ref.'); }
-      loc = { gridref: t.gridref, precision: t.precision, source: 'typed', lat: t.lat, lon: t.lon, acc: '' };
-    } else if (st.fixed) {
-      loc = st.fixed;
-    } else if (st.fix?.gridref) {
-      loc = { gridref: st.fix.gridref, precision: st.fix.precision, source: 'GPS', lat: st.fix.lat, lon: st.fix.lon, acc: st.fix.acc };
-    }
-    if (!loc) return msg('No grid ref yet: wait for the GPS, or type one.');
+    const res = place.resolve();
+    if (res.error) return msg(res.error);
+    const loc = res.loc;
     const p = st.picked;
+    const isNew = !rec;
     const r = rec || { ...(await store.newRecordBase(visit)) };
     Object.assign(r, {
       species_name: st.unident ? '' : p.name, species_tvk: st.unident ? '' : p.tvk, common_name: st.unident ? '' : p.common || '',
       order_name: st.unident ? '' : p.order || '', family: st.unident ? '' : p.family || '', taxon_rank: st.unident ? '' : p.rank || '',
       unidentified: st.unident ? 'yes' : '', unidentified_note: st.unident ? $('#un-note').value.trim() : '',
       quantity: q, sex: $('#sex').value, stage: $('#stage').value, method: $('#method').value, certainty: $('#certainty').value,
-      sub_location: $('#subloc').value.trim(), trap_number: $('#trapno').value.trim(),
+      sub_location: $('#subloc').value.trim(),
       grid_ref: loc.gridref, gridref_precision_m: loc.precision, gridref_source: loc.source, lat: loc.lat, lon: loc.lon, gps_accuracy_m: loc.acc ?? '',
       recorder: visit.recorder || '', determiner: $('#determiner').value.trim(), comment: $('#comment').value.trim(),
-      keep_flag: $('#keep').checked ? 'yes' : '',
     });
     await store.saveRecord(r);
+    if (isNew && Object.keys(locks).length) {          // a padlocked field now holds what was just saved
+      for (const f of Object.keys(locks)) locks[f] = r[f];
+      await setFieldLocks(visit.visit_uuid, locks);
+    }
     rec = r;
     return r;
   }
 
-  $('#save').onclick = async () => { if (await persist()) nav.go('visit', { uuid: visit.visit_uuid }); };
+  const saveAndLeave = async () => { if (await persist()) nav.go('visit', { uuid: visit.visit_uuid }); };
+  $('#save').onclick = saveAndLeave;
+  $('#save-low').onclick = saveAndLeave;
   $('#save-other')?.addEventListener('click', async () => {
     const sex = otherSex($('#sex').value);
     if (!sex) return ($('#msg').textContent = 'Pick Male or Female first.');
     const r = await persist();
     if (!r) return;
     nav.go('record', { visit_uuid: visit.visit_uuid, prefill: { picked: st.picked, sex, stage: r.stage, method: r.method, certainty: r.certainty,
-      sub_location: r.sub_location, trap_number: r.trap_number, determiner: r.determiner, fromRef: r.record_ref,
+      sub_location: r.sub_location, determiner: r.determiner, fromRef: r.record_ref,
       fixed: { gridref: r.grid_ref, precision: r.gridref_precision_m, source: r.gridref_source, lat: r.lat, lon: r.lon, acc: r.gps_accuracy_m } } });
   });
   $('#del-rec')?.addEventListener('click', async () => {

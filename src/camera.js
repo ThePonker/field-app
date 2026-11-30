@@ -19,9 +19,10 @@ export async function resize(file) {
   return { blob, w, h, originalBytes: file.size };
 }
 
-// Remember which record the camera is for, then open the camera.
-export async function openCamera(ownerUuid, input) {
-  await setKV('camera_pending', { owner: ownerUuid, at: Date.now() });
+// Remember which record (or point, trap, sample) the camera is for, then open the camera.
+// `back` = { screen, params } is where to return to if the app is reopened (a record by default).
+export async function openCamera(ownerUuid, input, back = null) {
+  await setKV('camera_pending', { owner: ownerUuid, at: Date.now(), ...(back || {}) });
   input.value = '';
   input.click();
 }

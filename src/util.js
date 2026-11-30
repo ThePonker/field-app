@@ -12,7 +12,7 @@ export function offsetStamp(d = new Date()) {
   const off = -d.getTimezoneOffset();
   return `${localStamp(d)}${off >= 0 ? '+' : '-'}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
 }
-export const fileStamp = (d = new Date()) => `${todayISO(d).replace(/-/g, '')}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+export const fileStamp = (d = new Date()) => `${todayISO(d).replace(/-/g, '')}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 
 // Screen dates are dd/mm/yyyy; stored and exported dates are ISO.
 export function fmtDate(iso) {

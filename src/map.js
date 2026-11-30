@@ -7,6 +7,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { PMTiles, FileSource } from 'pmtiles';
 import { db, getKV, listMapPacks, recordResult } from './db.js';
+import { plotEntries } from './map_entries.js';
 import { esc } from './util.js';
 
 let packs = [];          // [{ name, pm, minZoom, maxZoom, bounds }]
@@ -41,7 +42,7 @@ function addProtocol() {
   protocolAdded = true;
 }
 
-export async function show(container, status, openRecord) {
+export async function show(container, status, openRecord, openEntry) {
   await openPacks();
   if (!packs.length) {
     status('No map packs on this phone yet. Open one under More → Packs.');
@@ -68,14 +69,15 @@ export async function show(container, status, openRecord) {
     status(`Map ready in ${ms} ms. Packs: ${packs.map((p) => `${p.name} (z${p.minZoom}-${p.maxZoom})`).join(', ')}`);
     await recordResult('offline map shown', true, `${packs.length} pack(s), first draw ${ms} ms`);
     await plotRecords(true);
+    await plotEntries(map, openEntry);
   });
   map.on('click', 'records', (e) => {              // records at one spot are all listed
     const seen = new Set();
     const fs = (e.features || []).filter((f) => !seen.has(f.properties.record_uuid) && seen.add(f.properties.record_uuid));
     if (!fs.length) return;
     const popup = new maplibregl.Popup({ closeButton: true, anchor: 'bottom', offset: 14, maxWidth: '300px' }).setLngLat(fs[0].geometry.coordinates)
-      .setHTML(fs.map((f) => `<div><b>${esc(f.properties.ref)}</b> <i>${esc(f.properties.species)}</i>
-        <a href="#" data-rec="${esc(f.properties.record_uuid)}">Open record</a></div>`).join('')).addTo(map);
+      .setHTML(`<div class="pop-list">${fs.map((f) => `<div><b>${esc(f.properties.ref)}</b> <i>${esc(f.properties.species)}</i>
+        <a href="#" data-rec="${esc(f.properties.record_uuid)}">Open record</a></div>`).join('')}</div>`).addTo(map);
     popup.getElement().querySelectorAll('[data-rec]').forEach((a) => {
       a.onclick = (ev) => { ev.preventDefault(); popup.remove(); openRecord?.(a.dataset.rec); };
     });

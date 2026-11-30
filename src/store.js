@@ -5,9 +5,10 @@
 //  - "clear" removes things from the phone only, with no deletions rows.
 import { db, getKV, setKV, nextRef, uuid, listMapPacks } from './db.js';
 import { localStamp, todayISO, hhmm, safeName } from './util.js';
+import { touch, isChanged, tomb, removePhoto } from './track.js';
+import * as entries from './entries.js';
 
-export const touch = (o) => { o.updated_at = localStamp(); o.mod = Date.now(); return o; };
-export const isChanged = (o) => o.exported_at == null || (o.mod || 0) > o.exported_at;
+export { touch, isChanged };
 
 // ---------------------------------------------------------------- visits
 export async function openVisit() {
@@ -41,21 +42,36 @@ export async function endVisit(id) {
   v.end_time = hhmm();
   await db.visits.put(touch(v));
   if ((await getKV('open_visit')) === id) await setOpenVisit(null);
+  await db.kv.bulkDelete([`gridlock_${id}`, `fieldlocks_${id}`]);    // the locks end with the visit
+}
+
+// Everything stored under a visit: records, entries (points, traps, emptyings) and a point's rows (samples)
+async function visitItems(id) {
+  const recs = await db.records.where('visit_uuid').equals(id).toArray();
+  const ents = await db.entries.where('visit_uuid').equals(id).toArray();
+  const rows = [];
+  for (const e of ents) rows.push(...(await db.rows.where('parent_uuid').equals(e.entry_uuid).toArray()));
+  return { recs, ents, rows };
 }
 
 export async function visitCounts(id) {
-  const recs = await db.records.where('visit_uuid').equals(id).toArray();
+  const { recs, ents, rows } = await visitItems(id);
   let photos = 0;
-  for (const r of recs) photos += await db.photos.where('owner_uuid').equals(r.record_uuid).count();
-  return { records: recs.length, photos };
+  for (const o of [...recs.map((r) => r.record_uuid), ...ents.map((e) => e.entry_uuid), ...rows.map((r) => r.row_uuid)]) {
+    photos += await db.photos.where('owner_uuid').equals(o).count();
+  }
+  const n = (f) => ents.filter((e) => e.form_id === f).length;
+  return { records: recs.length, photos, points: n(entries.POINT), samples: rows.length, traps: n(entries.TRAP), emptyings: n(entries.EMPTYING),
+    entries: ents.length };
 }
 
 // Is everything in this visit exported and unchanged since?
 export async function visitExported(v) {
   if (isChanged(v)) return false;
-  for (const r of await db.records.where('visit_uuid').equals(v.visit_uuid).toArray()) {
-    if (isChanged(r)) return false;
-    if ((await db.photos.where('owner_uuid').equals(r.record_uuid).toArray()).some((p) => p.exported_at == null)) return false;
+  const { recs, ents, rows } = await visitItems(v.visit_uuid);
+  for (const o of [...recs.map((r) => [r, r.record_uuid]), ...ents.map((e) => [e, e.entry_uuid]), ...rows.map((r) => [r, r.row_uuid])]) {
+    if (isChanged(o[0])) return false;
+    if ((await db.photos.where('owner_uuid').equals(o[1]).toArray()).some((p) => p.exported_at == null)) return false;
   }
   return true;
 }
@@ -73,21 +89,34 @@ export async function saveRecord(rec) {
 export async function newRecordBase(visit) {
   const now = new Date();
   return { record_uuid: uuid(), record_ref: await nextRef('record'), visit_uuid: visit.visit_uuid, device: visit.device,
-    time: hhmm(now), trap_entry_uuid: '', vice_county: '', vc_number: '', photo_seq: 0, exported_at: null };
+    time: hhmm(now), trap_entry_uuid: '', trap_number: '', keep_flag: '', vice_county: '', vc_number: '', photo_seq: 0, exported_at: null };
 }
 
 // ---------------------------------------------------------------- photos
+// The owner of a photo is a record, an entry (point, trap, emptying) or a row (sample); the file name
+// uses the record ref, or the entry / sample label.
+async function findOwner(id) {
+  const rec = await db.records.get(id);
+  if (rec) return { o: rec, type: 'record', table: db.records, name: rec.record_ref, visit_uuid: rec.visit_uuid, lat: rec.lat, lon: rec.lon };
+  const ent = await db.entries.get(id);
+  if (ent) return { o: ent, type: 'form_entry', table: db.entries, name: entries.labelOf(ent), visit_uuid: ent.visit_uuid, lat: ent.lat, lon: ent.lon };
+  const row = await db.rows.get(id);
+  if (!row) return null;
+  const parent = await db.entries.get(row.parent_uuid);
+  return { o: row, type: 'repeat_row', table: db.rows, name: row.label, visit_uuid: parent?.visit_uuid, lat: parent?.lat, lon: parent?.lon };
+}
+
 export async function addPhoto(ownerUuid, photo) {
-  return db.transaction('rw', db.records, db.visits, db.photos, async () => {
-    const rec = await db.records.get(ownerUuid);
-    if (!rec) return null;
-    const v = await db.visits.get(rec.visit_uuid);
-    const n = (rec.photo_seq || 0) + 1;
-    rec.photo_seq = n;
-    const p = { ...photo, uuid: uuid(), owner_uuid: ownerUuid, seq: n, taken_at: localStamp(), lat: rec.lat, lon: rec.lon, exported_at: null,
-      file_name: `${v?.date || todayISO()}_${safeName(v?.site_name)}_${rec.record_ref}_${n}.jpg` };
+  return db.transaction('rw', [db.records, db.entries, db.rows, db.visits, db.photos], async () => {
+    const f = await findOwner(ownerUuid);
+    if (!f) return null;
+    const v = await db.visits.get(f.visit_uuid);
+    const n = (f.o.photo_seq || 0) + 1;
+    f.o.photo_seq = n;
+    const p = { ...photo, uuid: uuid(), owner_uuid: ownerUuid, owner_type: f.type, seq: n, taken_at: localStamp(), lat: f.lat, lon: f.lon, exported_at: null,
+      file_name: `${v?.date || todayISO()}_${safeName(v?.site_name)}_${f.type === 'record' ? f.name : safeName(f.name)}_${n}.jpg` };
     await db.photos.put(p);
-    await db.records.put(touch(rec));
+    await f.table.put(touch(f.o));
     return p;
   });
 }
@@ -95,13 +124,6 @@ export async function addPhoto(ownerUuid, photo) {
 export const recordPhotos = async (recUuid) => (await db.photos.where('owner_uuid').equals(recUuid).toArray()).sort((a, b) => a.seq - b.seq);
 
 // ---------------------------------------------------------------- deletions (the phone's own deletes)
-const tomb = (item_uuid, item_type, item_ref) => ({ item_uuid, item_type, item_ref, deleted_at: localStamp(), exported_at: null });
-
-async function removePhoto(p, tombs) {
-  if (p.exported_at != null) tombs.push(tomb(p.uuid, 'photo', p.file_name));
-  await db.photos.delete(p.uuid);
-}
-
 async function removeRecord(r, tombs) {
   for (const p of await db.photos.where('owner_uuid').equals(r.record_uuid).toArray()) await removePhoto(p, tombs);
   if (r.exported_at != null) tombs.push(tomb(r.record_uuid, 'record', r.record_ref));
@@ -109,13 +131,13 @@ async function removeRecord(r, tombs) {
 }
 
 export function deletePhoto(photoUuid) {
-  return db.transaction('rw', db.records, db.photos, db.deletions, async () => {
+  return db.transaction('rw', [db.records, db.entries, db.rows, db.photos, db.deletions], async () => {
     const p = await db.photos.get(photoUuid);
     if (!p) return;
     const tombs = [];
     await removePhoto(p, tombs);
-    const r = await db.records.get(p.owner_uuid);
-    if (r) await db.records.put(touch(r));
+    const f = await findOwner(p.owner_uuid);
+    if (f) await f.table.put(touch(f.o));
     await db.deletions.bulkPut(tombs);
   });
 }
@@ -130,11 +152,12 @@ export function deleteRecord(recUuid) {
 }
 
 export function deleteVisit(id) {
-  return db.transaction('rw', db.visits, db.records, db.photos, db.deletions, db.kv, async () => {
+  return db.transaction('rw', [db.visits, db.records, db.entries, db.rows, db.photos, db.deletions, db.kv], async () => {
     const v = await db.visits.get(id);
     if (!v) return;
     const tombs = [];
     for (const r of await db.records.where('visit_uuid').equals(id).toArray()) await removeRecord(r, tombs);
+    for (const e of await db.entries.where('visit_uuid').equals(id).toArray()) await entries.removeEntry(e, tombs);
     if (v.exported_at != null) tombs.push(tomb(v.visit_uuid, 'visit', v.visit_ref));
     await db.visits.delete(id);
     await db.deletions.bulkPut(tombs);
@@ -144,10 +167,15 @@ export function deleteVisit(id) {
 
 // ---------------------------------------------------------------- clearing from the phone (no deletions rows)
 async function wipeVisits(ids, withResults = false) {
-  await db.transaction('rw', db.visits, db.records, db.photos, db.deletions, db.results, db.kv, async () => {
+  await entries.noteClearedTraps(ids);
+  await db.transaction('rw', [db.visits, db.records, db.entries, db.rows, db.photos, db.deletions, db.results, db.kv], async () => {
     for (const id of ids) {
-      const recs = await db.records.where('visit_uuid').equals(id).toArray();
-      for (const r of recs) await db.photos.where('owner_uuid').equals(r.record_uuid).delete();
+      const { recs, ents, rows } = await visitItems(id);
+      for (const o of [...recs.map((r) => r.record_uuid), ...ents.map((e) => e.entry_uuid), ...rows.map((r) => r.row_uuid)]) {
+        await db.photos.where('owner_uuid').equals(o).delete();
+      }
+      await db.rows.bulkDelete(rows.map((r) => r.row_uuid));
+      await db.entries.bulkDelete(ents.map((e) => e.entry_uuid));
       await db.records.where('visit_uuid').equals(id).delete();
       await db.visits.delete(id);
       if ((await db.kv.get('open_visit'))?.value === id) await db.kv.put({ key: 'open_visit', value: null });
@@ -156,14 +184,17 @@ async function wipeVisits(ids, withResults = false) {
   });
 }
 
-// Visits fully exported and unchanged since (the one being recorded in is never offered)
+// Visits fully exported and unchanged since (the one being recorded in is never offered).
+// A visit that set a trap still out is not offered either: it is listed in `kept`.
 export async function clearableVisits() {
   const open = await getKV('open_visit');
-  const out = [];
+  const offer = [], kept = [];
   for (const v of await db.visits.orderBy('created_at').reverse().toArray()) {
-    if (v.visit_uuid !== open && (await visitExported(v))) out.push({ visit: v, ...(await visitCounts(v.visit_uuid)) });
+    if (v.visit_uuid === open || !(await visitExported(v))) continue;
+    const c = { visit: v, ...(await visitCounts(v.visit_uuid)) };
+    (await entries.keepsTraps(v.visit_uuid) ? kept : offer).push(c);
   }
-  return out;
+  return { offer, kept };
 }
 
 export async function clearExported(ids) {
@@ -187,7 +218,9 @@ export async function pending() {
   const records = (await db.records.toArray()).filter(isChanged).length;
   const photos = (await db.photos.toArray()).filter((p) => p.exported_at == null).length;
   const deletions = (await db.deletions.toArray()).filter((d) => d.exported_at == null).length;
-  return { visits, records, photos, deletions };
+  const ents = (await db.entries.toArray()).filter(isChanged).length;
+  const rows = (await db.rows.toArray()).filter(isChanged).length;
+  return { visits, records, photos, deletions, entries: ents, rows };
 }
 
 export async function storageBreakdown() {

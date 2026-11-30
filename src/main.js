@@ -12,10 +12,17 @@ import { $ } from './util.js';
 import { renderVisits, renderVisit } from './screen_visits.js';
 import { renderVisitForm } from './screen_visitform.js';
 import { renderRecord } from './screen_record.js';
+import { renderPointForm, renderPoint } from './screen_point.js';
+import { renderSample } from './screen_sample.js';
+import { renderTrapForm, renderEmptying } from './screen_trap.js';
 import { renderExport } from './screen_export.js';
 import { renderMore } from './screen_more.js';
 
 let current = 'visits';
+
+// "Open" links in a map pop-up: a point, a sample, a trap or an emptying
+const openEntry = (kind, id) => ({ point: () => nav.go('point', { point_uuid: id }), sample: () => nav.go('sample', { row_uuid: id }),
+  trap: () => nav.go('trapform', { trap_uuid: id }), empty: () => nav.go('empty', { entry_uuid: id }) }[kind]());
 
 const updateSW = registerSW({
   onNeedRefresh() { nav.state.update = () => updateSW(true); if (current === 'more') renderMore($('#screen-more'), {}); },
@@ -27,8 +34,13 @@ const VIEWS = {
   visits: { tab: 'visits', run: (p) => renderVisits($('#screen-visits'), p) },
   visit: { tab: 'visits', screen: 'visits', run: (p) => renderVisit($('#screen-visits'), p) },
   visitform: { tab: 'visits', screen: 'visits', run: (p) => renderVisitForm($('#screen-visits'), p) },
+  pointform: { tab: 'visits', screen: 'visits', run: (p) => renderPointForm($('#screen-visits'), p) },
+  point: { tab: 'visits', screen: 'visits', run: (p) => renderPoint($('#screen-visits'), p) },
+  sample: { tab: 'visits', screen: 'visits', run: (p) => renderSample($('#screen-visits'), p) },
+  trapform: { tab: 'visits', screen: 'visits', run: (p) => renderTrapForm($('#screen-visits'), p) },
+  empty: { tab: 'visits', screen: 'visits', run: (p) => renderEmptying($('#screen-visits'), p) },
   record: { tab: 'record', run: (p) => renderRecord($('#screen-record'), p) },
-  map: { tab: 'map', run: () => mapView.show($('#map'), (t) => { $('#map-status').textContent = t; }, (id) => nav.go('record', { record_uuid: id })) },
+  map: { tab: 'map', run: () => mapView.show($('#map'), (t) => { $('#map-status').textContent = t; }, (id) => nav.go('record', { record_uuid: id }), openEntry) },
   export: { tab: 'export', run: (p) => renderExport($('#screen-export'), p) },
   more: { tab: 'more', run: (p) => renderMore($('#screen-more'), p) },
 };
@@ -58,10 +70,11 @@ async function banner() {
   const p = await store.pending();
   const last = await getKV('last_exported');
   el.className = 'banner';
-  if (!(p.records || p.photos || p.deletions)) { document.documentElement.style.setProperty('--banner-h', '0px'); return; }
+  if (!(p.records || p.photos || p.deletions || p.entries || p.rows)) { document.documentElement.style.setProperty('--banner-h', '0px'); return; }
   const hours = last ? (Date.now() - Date.parse(last)) / 3.6e6 : Infinity;
   el.classList.add('show', hours > 72 ? 'red' : hours > 24 ? 'amber' : 'blue');
   const parts = [`${p.records} record${p.records === 1 ? '' : 's'}`, `${p.photos} photo${p.photos === 1 ? '' : 's'}`];
+  if (p.entries || p.rows) parts.push(`${p.entries} point/trap entr${p.entries === 1 ? 'y' : 'ies'}`, `${p.rows} sample${p.rows === 1 ? '' : 's'}`);
   if (p.deletions) parts.push(`${p.deletions} deletion${p.deletions === 1 ? '' : 's'}`);
   el.textContent = `Not yet exported: ${parts.join(', ')}`;
   document.documentElement.style.setProperty('--banner-h', `${el.offsetHeight}px`);
@@ -76,7 +89,7 @@ async function banner() {
   const pending = await camera.cameBackAfterReload();     // Android closed the app while the camera was open
   if (pending) {
     await recordResult('app reopened after camera', true, 'the record was kept');
-    await nav.go('record', { record_uuid: pending.owner });
+    await nav.go(pending.screen || 'record', pending.params || { record_uuid: pending.owner });
   } else {
     await nav.go('visits');
   }
