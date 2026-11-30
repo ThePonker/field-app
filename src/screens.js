@@ -55,6 +55,7 @@ export async function renderPacks(el) {
 // ---------------------------------------------------------------- Record (species, GPS, camera)
 export async function renderRecord(el) {
   const recs = await db.records.orderBy('created_at').reverse().limit(10).toArray();
+  if (!lastRecord && recs.length) lastRecord = recs[0];   // after a reopen, photos go to the latest record
   el.innerHTML = `
     <h2>Test record</h2>
     <h3>1. Species</h3>

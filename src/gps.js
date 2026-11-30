@@ -1,4 +1,4 @@
-// GPS fix -> OS grid ref. Precision follows accuracy: <= 5 m 8-figure, <= 50 m 6-figure,
+// GPS fix -> OS grid ref. Precision follows accuracy: <= 10 m 8-figure, <= 50 m 6-figure,
 // else 4-figure (never 10-figure: the conversion is good to about 4-5 m). Accuracy stuck above
 // 500 m means Chrome is set to Approximate location for this app: GPS grid refs are refused.
 import OsGridRef, { LatLon } from 'geodesy/osgridref.js';
@@ -6,7 +6,7 @@ import OsGridRef, { LatLon } from 'geodesy/osgridref.js';
 export const APPROX_LIMIT_M = 500;
 
 export function precisionFor(acc) {
-  if (acc <= 5) return { digits: 8, metres: 10 };
+  if (acc <= 10) return { digits: 8, metres: 10 };   // agreed with Wil 30 Nov 2026 (was 5 m)
   if (acc <= 50) return { digits: 6, metres: 100 };
   return { digits: 4, metres: 1000 };
 }

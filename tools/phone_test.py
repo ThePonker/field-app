@@ -2,10 +2,8 @@
 
 Usage: python3 tools/phone_test.py <base url> <phone pack zip> <map pack .pmtiles> <out dir>
 """
-import io
 import json
 import sys
-import time
 import zipfile
 from pathlib import Path
 
@@ -95,6 +93,17 @@ with sync_playwright() as p:
     page.fill("#sp-q", "lucanus")
     page.wait_for_selector(".hit")
     check("Lucanus cervus" in page.inner_text("#sp-hits"), "species search works offline after reload")
+    btn = page.locator("#photo")
+    check(btn.is_enabled() and "W-0001" in btn.inner_text(), f"after a reload the photo button is ready ({btn.inner_text()})")
+    check(page.locator("#photos img").count() == 1, "after a reload the record's photo is still shown")
+    ctx.set_geolocation({"latitude": 51.27903, "longitude": -0.93702, "accuracy": 8})
+    page.wait_for_function("document.querySelector('#fix-note').textContent.startsWith('±8 m')", timeout=15000)
+    fix = page.inner_text("#fix")
+    check(fix == "SU74235385", f"GPS at ±8 m gives 8-figure grid ref ({fix})")
+    ctx.set_geolocation({"latitude": 51.27903, "longitude": -0.93702, "accuracy": 12})
+    page.wait_for_function("document.querySelector('#fix-note').textContent.startsWith('±12 m')", timeout=15000)
+    fix = page.inner_text("#fix")
+    check(fix == "SU742538", f"GPS at ±12 m gives 6-figure grid ref ({fix})")
 
     # Offline map from the pack
     page.click("button[data-screen=map]")
