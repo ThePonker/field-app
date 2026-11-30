@@ -7,7 +7,46 @@ db.version(1).stores({
   kv: 'key',                       // settings and small state
   records: 'record_uuid, created_at', // stage-1 test records
   photos: 'uuid, owner_uuid',      // resized JPEG blobs
-  results: 'test',                 // stage-1 test results, shown on Status and exported
+  results: 'test',                 // phone-check results
+});
+// Version 2 (stage 2): visits, deletions, and export tracking (exported_at, updated_at, mod).
+// exported_at = when it last went into an export (ms, null if never); mod = last change (ms).
+db.version(2).stores({
+  kv: 'key',
+  visits: 'visit_uuid, created_at',
+  deletions: 'item_uuid',
+  records: 'record_uuid, created_at, visit_uuid',
+  photos: 'uuid, owner_uuid',
+  results: 'test',
+}).upgrade(async (tx) => {
+  const now = Date.now();
+  const visits = tx.table('visits'), records = tx.table('records'), photos = tx.table('photos');
+  const refs = new Map(), site = new Map(), seq = new Map();
+  for (const r of await records.toArray()) {
+    const v = r._visit || {};
+    if (!(await visits.get(r.visit_uuid))) {       // the stage-1 test visit becomes a visit with ref TEST
+      await visits.put({ visit_uuid: r.visit_uuid, visit_ref: 'TEST', device: r.device || 'W', mode: 'Personal', job_name: '',
+        project_name: '', client: '', embargo_until: '', site_name: v.site_name || r.site_name || 'Stage 1 test',
+        site_gridref: '', date: v.date || r.date || '', start_time: '', end_time: '', recorder: '', notes: 'Stage 1 test data',
+        created_at: v.created_at || r.created_at || '', updated_at: v.updated_at || r.updated_at || '', mod: now, exported_at: null });
+    }
+    refs.set(r.record_uuid, r);
+    site.set(r.record_uuid, v.site_name || r.site_name || 'Stage 1 test');
+    delete r._visit;
+    Object.assign(r, { exported_at: null, mod: now, photo_seq: 0 });
+    await records.put(r);
+  }
+  for (const p of (await photos.toArray()).sort((a, b) => String(a.taken_at).localeCompare(String(b.taken_at)))) {
+    const r = refs.get(p.owner_uuid);
+    const n = (seq.get(p.owner_uuid) || 0) + 1;
+    seq.set(p.owner_uuid, n);
+    p.file_name = `${String(p.taken_at || r?.date || '').slice(0, 10)}_${site.get(p.owner_uuid) ? site.get(p.owner_uuid).replace(/[^A-Za-z0-9]+/g, '_') : 'test'}_${r?.record_ref || 'unlinked'}_${n}.jpg`;
+    p.exported_at = null;
+    p.seq = n;
+    await photos.put(p);
+    if (r) r.photo_seq = n;
+  }
+  for (const r of refs.values()) await records.put(r);
 });
 
 export async function getKV(key, fallback = null) {

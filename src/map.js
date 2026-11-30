@@ -6,7 +6,8 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 // The map's worker is a separate module; Vite bundles it on its own and gives its address here.
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { PMTiles, FileSource } from 'pmtiles';
-import { db, listMapPacks, recordResult } from './db.js';
+import { db, getKV, listMapPacks, recordResult } from './db.js';
+import { esc } from './util.js';
 
 let packs = [];          // [{ name, pm, minZoom, maxZoom, bounds }]
 let protocolAdded = false;
@@ -40,10 +41,10 @@ function addProtocol() {
   protocolAdded = true;
 }
 
-export async function show(container, status) {
+export async function show(container, status, openRecord) {
   await openPacks();
   if (!packs.length) {
-    status('No map packs on this phone yet. Open one on the Packs screen.');
+    status('No map packs on this phone yet. Open one under More → Packs.');
     return null;
   }
   addProtocol();
@@ -66,28 +67,50 @@ export async function show(container, status) {
     const ms = Math.round(performance.now() - t0);
     status(`Map ready in ${ms} ms. Packs: ${packs.map((p) => `${p.name} (z${p.minZoom}-${p.maxZoom})`).join(', ')}`);
     await recordResult('offline map shown', true, `${packs.length} pack(s), first draw ${ms} ms`);
-    await plotRecords();
+    await plotRecords(true);
+  });
+  map.on('click', 'records', (e) => {              // records at one spot are all listed
+    const seen = new Set();
+    const fs = (e.features || []).filter((f) => !seen.has(f.properties.record_uuid) && seen.add(f.properties.record_uuid));
+    if (!fs.length) return;
+    const popup = new maplibregl.Popup({ closeButton: true, anchor: 'bottom', offset: 14, maxWidth: '300px' }).setLngLat(fs[0].geometry.coordinates)
+      .setHTML(fs.map((f) => `<div><b>${esc(f.properties.ref)}</b> <i>${esc(f.properties.species)}</i>
+        <a href="#" data-rec="${esc(f.properties.record_uuid)}">Open record</a></div>`).join('')).addTo(map);
+    popup.getElement().querySelectorAll('[data-rec]').forEach((a) => {
+      a.onclick = (ev) => { ev.preventDefault(); popup.remove(); openRecord?.(a.dataset.rec); };
+    });
   });
   return map;
 }
 
-export async function plotRecords() {
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+// All records on the phone; the open visit's records are drawn larger and darker.
+export async function plotRecords(fit = false) {
   if (!map) return;
-  const recs = await db.records.toArray();
-  const data = { type: 'FeatureCollection', features: recs.filter((r) => r.lat).map((r) => ({ type: 'Feature',
+  const open = await getKV('open_visit');
+  const recs = (await db.records.toArray()).filter((r) => r.lat !== '' && r.lat != null);
+  const data = { type: 'FeatureCollection', features: recs.map((r) => ({ type: 'Feature',
     geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
-    properties: { label: `${r.record_ref} ${r.species_name || 'unidentified'}` } })) };
+    properties: { record_uuid: r.record_uuid, ref: r.record_ref, species: r.species_name || 'unidentified',
+      label: `${r.record_ref} ${r.species_name || 'unidentified'}`, open: r.visit_uuid === open } })) };
   if (map.getSource('records')) {
     map.getSource('records').setData(data);
-    return;
+  } else {
+    map.addSource('records', { type: 'geojson', data });
+    map.addLayer({ id: 'records', type: 'circle', source: 'records',
+      paint: { 'circle-radius': ['case', ['get', 'open'], 9, 6], 'circle-color': ['case', ['get', 'open'], css('--moss-dark'), css('--muted')],
+        'circle-stroke-color': css('--paper'), 'circle-stroke-width': 2 } });
+    map.addLayer({ id: 'records-label', type: 'symbol', source: 'records', filter: ['get', 'open'],
+      layout: { 'text-field': ['get', 'label'], 'text-font': ['Source Sans Pro SemiBold'], 'text-size': 13,
+        'text-offset': [0, 1.2], 'text-anchor': 'top' },
+      paint: { 'text-color': css('--moss-dark'), 'text-halo-color': css('--paper'), 'text-halo-width': 1.5 } });
   }
-  map.addSource('records', { type: 'geojson', data });
-  map.addLayer({ id: 'records', type: 'circle', source: 'records',
-    paint: { 'circle-radius': 7, 'circle-color': '#4a7c59', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
-  map.addLayer({ id: 'records-label', type: 'symbol', source: 'records',
-    layout: { 'text-field': ['get', 'label'], 'text-font': ['Source Sans Pro SemiBold'], 'text-size': 13,
-      'text-offset': [0, 1.2], 'text-anchor': 'top' },
-    paint: { 'text-color': '#1d3a26', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
+  const mine = data.features.filter((f) => f.properties.open);
+  if (fit && mine.length) {                           // show the open visit's records
+    const b = mine.reduce((bb, f) => bb.extend(f.geometry.coordinates), new maplibregl.LngLatBounds(mine[0].geometry.coordinates, mine[0].geometry.coordinates));
+    map.fitBounds(b, { padding: 60, maxZoom: Math.min(16, Math.max(...packs.map((p) => p.maxZoom))), animate: false });
+  }
 }
 
 export function current() {

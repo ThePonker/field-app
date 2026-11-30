@@ -1,111 +1,71 @@
-// Stage-1 test app: start-up, navigation, the "last exported" banner, the Status screen and
-// safe updates (a new version applies only from the Status screen, never mid-record).
+// Start-up, navigation between the five screens, the "not exported" banner and safe updates
+// (a new version is applied only from the More screen, never mid-record).
 import { registerSW } from 'virtual:pwa-register';
-import { db, getKV, setKV, recordResult, opfsDir } from './db.js';
+import { getKV, setKV, recordResult } from './db.js';
 import * as packs from './packs.js';
 import * as gps from './gps.js';
-import * as screens from './screens.js';
+import * as nav from './nav.js';
+import * as store from './store.js';
+import * as camera from './camera.js';
 import * as mapView from './map.js';
+import { $ } from './util.js';
+import { renderVisits, renderVisit } from './screen_visits.js';
+import { renderVisitForm } from './screen_visitform.js';
+import { renderRecord } from './screen_record.js';
+import { renderExport } from './screen_export.js';
+import { renderMore } from './screen_more.js';
 
-const $ = (sel) => document.querySelector(sel);
-let current = 'status';
-let updateReady = null;
+let current = 'visits';
 
-// ---------------------------------------------------------------- updates (never mid-record)
 const updateSW = registerSW({
-  onNeedRefresh() { updateReady = () => updateSW(true); if (current === 'status') renderStatus(); },
+  onNeedRefresh() { nav.state.update = () => updateSW(true); if (current === 'more') renderMore($('#screen-more'), {}); },
   onOfflineReady() { recordResult('app stored for offline use', true, 'service worker ready'); },
 });
 
-// ---------------------------------------------------------------- navigation
-async function go(screen) {
-  if (current === 'record' && screen !== 'record') gps.stop();
-  current = screen;
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.screen === screen));
-  document.querySelectorAll('.screen').forEach((s) => { s.hidden = s.id !== `screen-${screen}`; });
-  await setKV('last_screen', screen);
-  if (screen === 'status') await renderStatus();
-  if (screen === 'packs') await screens.renderPacks($('#screen-packs'));
-  if (screen === 'record') await screens.renderRecord($('#screen-record'));
-  if (screen === 'export') await screens.renderExport($('#screen-export'));
-  if (screen === 'map') await mapView.show($('#map'), (t) => { $('#map-status').textContent = t; });
-  await banner();
-}
-document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => go(b.dataset.screen)));
+// Each view lives on one of the five tabs.
+const VIEWS = {
+  visits: { tab: 'visits', run: (p) => renderVisits($('#screen-visits'), p) },
+  visit: { tab: 'visits', screen: 'visits', run: (p) => renderVisit($('#screen-visits'), p) },
+  visitform: { tab: 'visits', screen: 'visits', run: (p) => renderVisitForm($('#screen-visits'), p) },
+  record: { tab: 'record', run: (p) => renderRecord($('#screen-record'), p) },
+  map: { tab: 'map', run: () => mapView.show($('#map'), (t) => { $('#map-status').textContent = t; }, (id) => nav.go('record', { record_uuid: id })) },
+  export: { tab: 'export', run: (p) => renderExport($('#screen-export'), p) },
+  more: { tab: 'more', run: (p) => renderMore($('#screen-more'), p) },
+};
 
-// ---------------------------------------------------------------- last-exported banner
+for (const [name, v] of Object.entries(VIEWS)) {
+  nav.register(name, async (params = {}) => {
+    gps.stop();
+    current = v.tab;
+    const screen = v.screen || v.tab;
+    document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.screen === v.tab));
+    document.querySelectorAll('.screen').forEach((s) => { s.hidden = s.id !== `screen-${screen}`; });
+    window.scrollTo(0, 0);
+    $(`#screen-${screen}`).scrollTop = 0;
+    // empty the other screens, so no stale form is ever shown or matched while the next one loads
+    document.querySelectorAll('.screen:not(.screen-map)').forEach((s) => { s.innerHTML = ''; });
+    await setKV('last_screen', v.tab);
+    await v.run(params);
+    await banner();
+  });
+}
+nav.state.banner = banner;
+document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => nav.go(b.dataset.screen)));
+
+// ---------------------------------------------------------------- "not yet exported" banner
 async function banner() {
   const el = $('#banner');
-  const n = await db.records.count();
+  const p = await store.pending();
   const last = await getKV('last_exported');
   el.className = 'banner';
-  if (!n) return;
+  if (!(p.records || p.photos || p.deletions)) { document.documentElement.style.setProperty('--banner-h', '0px'); return; }
   const hours = last ? (Date.now() - Date.parse(last)) / 3.6e6 : Infinity;
-  if (hours > 72) {
-    el.classList.add('show', 'red');
-    el.textContent = last ? `Not exported for ${Math.round(hours / 24)} days – export today` : `${n} test record(s) never exported`;
-  } else if (hours > 24) {
-    el.classList.add('show', 'amber');
-    el.textContent = `Last exported ${new Date(last).toLocaleString('en-GB')}`;
-  }
+  el.classList.add('show', hours > 72 ? 'red' : hours > 24 ? 'amber' : 'blue');
+  const parts = [`${p.records} record${p.records === 1 ? '' : 's'}`, `${p.photos} photo${p.photos === 1 ? '' : 's'}`];
+  if (p.deletions) parts.push(`${p.deletions} deletion${p.deletions === 1 ? '' : 's'}`);
+  el.textContent = `Not yet exported: ${parts.join(', ')}`;
   document.documentElement.style.setProperty('--banner-h', `${el.offsetHeight}px`);
 }
-
-// ---------------------------------------------------------------- Status screen
-function mark(ok) {
-  return ok === true ? '<span class="mark ok">✓</span>' : ok === false ? '<span class="mark bad">✗</span>'
-    : '<span class="mark warn">?</span>';
-}
-
-async function renderStatus() {
-  const el = $('#screen-status');
-  const installed = matchMedia('(display-mode: standalone)').matches;
-  const persisted = await navigator.storage?.persisted?.();
-  const est = await navigator.storage?.estimate?.();
-  const opfs = !!(await opfsDir().catch(() => null));
-  const sw = !!navigator.serviceWorker?.controller;
-  const shareOk = !!navigator.canShare?.({ files: [new File(['a,b'], 't.csv', { type: 'text/csv' })] });
-  const gridTests = gps.selfTest();
-  const manifest = await getKV('pack_manifest');
-  const device = await getKV('device', 'W');
-  const results = await db.results.toArray();
-  const usedMB = est ? (est.usage / 1e6).toFixed(1) : '?';
-  const quotaGB = est ? (est.quota / 1e9).toFixed(1) : '?';
-  el.innerHTML = `
-    <h2>Stage 1 phone test</h2>
-    ${updateReady ? '<p><button class="primary" id="do-update">Update ready – tap to update now</button></p>' : ''}
-    <ul class="checks">
-      <li>${mark(installed)}<div>Installed as an app${installed ? '' : ' – <b>Chrome menu ⋮ → Add to Home screen → Install</b>, then open it from the icon'}</div></li>
-      <li>${mark(persisted)}<div>Storage kept permanently${persisted ? '' : ' – <button id="ask-persist">Ask again</button>'}</div></li>
-      <li>${mark(sw)}<div>Works offline (app stored on the phone)${sw ? '' : ' – reload once with signal'}</div></li>
-      <li>${mark(opfs)}<div>Private file space for map packs</div></li>
-      <li>${mark(!!window.showSaveFilePicker)}<div>Save straight into a folder (export route A)</div></li>
-      <li>${mark(shareOk)}<div>Share files (export route B)</div></li>
-      <li>${mark(gridTests.every((t) => t.ok))}<div>Grid ref sums (${gridTests.map((t) => t.got).join(', ')})</div></li>
-      <li>${mark(!!manifest)}<div>Phone pack ${manifest ? `loaded (${manifest.counts.taxa} taxa, UKSI ${manifest.uksi_db_date})` : 'not opened yet – Packs screen'}</div></li>
-      <li>${mark(null)}<div>Storage used ${usedMB} MB of about ${quotaGB} GB allowed</div></li>
-    </ul>
-    <h3>This phone</h3>
-    <p>Device letter: <select id="device"><option>W</option><option>K</option></select>
-      <span class="note">W = Wil, K = Katy (goes in every reference and export name)</span></p>
-    <h3>Test results so far</h3>
-    <table class="results">${results.map((r) => `<tr><td>${mark(r.ok)}</td><td>${r.test}<br><span class="note">${r.detail}</span></td></tr>`).join('') || '<tr><td class="note">None yet</td></tr>'}</table>
-    <p><button id="clear-results">Clear results</button></p>
-    <p class="note">App version ${__APP_VERSION__} · ${navigator.onLine ? 'online' : 'offline'} · ${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] || ''}</p>`;
-  el.querySelector('#device').value = device;
-  el.querySelector('#device').onchange = (e) => setKV('device', e.target.value);
-  el.querySelector('#ask-persist')?.addEventListener('click', async () => {
-    const ok = await navigator.storage.persist();
-    await recordResult('storage kept permanently', ok, ok ? 'granted' : 'refused');
-    renderStatus();
-  });
-  el.querySelector('#do-update')?.addEventListener('click', () => updateReady?.());
-  el.querySelector('#clear-results').onclick = async () => { await db.results.clear(); renderStatus(); };
-  await recordResult('installed as an app', installed, installed ? 'standalone' : 'opened in a browser tab');
-  if (persisted !== undefined) await recordResult('storage kept permanently', !!persisted, persisted ? 'granted' : 'not granted');
-  await recordResult('grid ref sums', gridTests.every((t) => t.ok), gridTests.map((t) => `${t.got} (want ${t.want})`).join('; '));
-}
-document.addEventListener('results-changed', () => {});
 
 // ---------------------------------------------------------------- start-up
 (async function start() {
@@ -113,6 +73,11 @@ document.addEventListener('results-changed', () => {});
     await navigator.storage.persist();
   }
   await packs.restore().catch((e) => console.warn('species index', e));
-  const back = await screens.afterCameraReload();
-  await go(back ? 'record' : 'status');
+  const pending = await camera.cameBackAfterReload();     // Android closed the app while the camera was open
+  if (pending) {
+    await recordResult('app reopened after camera', true, 'the record was kept');
+    await nav.go('record', { record_uuid: pending.owner });
+  } else {
+    await nav.go('visits');
+  }
 })();

@@ -1,8 +1,9 @@
-// Export in the version-1 format (project doc 85), and the three routes to OneDrive tested in
-// stage 1: A save straight into a folder, B share the files one by one, C save the zip to
-// Downloads. Stage 1 exports only the test records; the full export comes with stage 2.
+// Builds the export package in the version-1 format (project doc 85) from what is new or changed
+// since the last export (or one whole visit again), and marks things exported once they have left.
 import { zipSync, strToU8 } from 'fflate';
 import { db, getKV, setKV, recordResult } from './db.js';
+import { isChanged } from './store.js';
+import { localStamp, offsetStamp, fileStamp } from './util.js';
 
 const RECORD_COLS = ['record_uuid', 'record_ref', 'visit_uuid', 'device', 'mode', 'project_name', 'client',
   'site_name', 'date', 'time', 'species_name', 'species_tvk', 'common_name', 'order_name', 'family', 'taxon_rank',
@@ -13,6 +14,8 @@ const RECORD_COLS = ['record_uuid', 'record_ref', 'visit_uuid', 'device', 'mode'
 const VISIT_COLS = ['visit_uuid', 'visit_ref', 'device', 'mode', 'job_name', 'project_name', 'client', 'embargo_until',
   'site_name', 'site_gridref', 'date', 'start_time', 'end_time', 'recorder', 'notes', 'created_at', 'updated_at'];
 const PHOTO_COLS = ['photo_uuid', 'file_name', 'owner_type', 'owner_uuid', 'question_name', 'taken_at', 'lat', 'lon'];
+const DELETION_COLS = ['item_uuid', 'item_type', 'item_ref', 'deleted_at'];
+export const COLUMNS = { records: RECORD_COLS, visits: VISIT_COLS, photos: PHOTO_COLS, deletions: DELETION_COLS };
 
 function csvCell(v) {
   const s = v === null || v === undefined ? '' : String(v);
@@ -24,111 +27,118 @@ export function csv(cols, rows) {
   return new Uint8Array([0xef, 0xbb, 0xbf, ...strToU8(lines.join('\r\n') + '\r\n')]);
 }
 
-const pad = (n) => String(n).padStart(2, '0');
-function localStamp(d = new Date()) {
-  const off = -d.getTimezoneOffset();
-  const sign = off >= 0 ? '+' : '-';
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-    + `${sign}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
+const asLocal = (t) => (/Z$|\.\d+/.test(t || '') ? localStamp(new Date(t)) : t || '');   // stage-1 photos had UTC stamps
+
+// What would go: scope null = everything new or changed since the last export; otherwise { visit: uuid }.
+export async function select(scope = null) {
+  const allVisits = await db.visits.toArray(), allRecs = await db.records.toArray(), allPhotos = await db.photos.toArray();
+  let recs, photos, deletions, visitIds;
+  if (scope?.visit) {
+    recs = allRecs.filter((r) => r.visit_uuid === scope.visit);
+    const ids = new Set(recs.map((r) => r.record_uuid));
+    photos = allPhotos.filter((p) => ids.has(p.owner_uuid));
+    deletions = [];
+    visitIds = new Set([scope.visit]);
+  } else {
+    photos = allPhotos.filter((p) => p.exported_at == null);
+    const owners = new Set(photos.map((p) => p.owner_uuid));
+    recs = allRecs.filter((r) => isChanged(r) || owners.has(r.record_uuid));
+    deletions = (await db.deletions.toArray()).filter((d) => d.exported_at == null);
+    visitIds = new Set([...allVisits.filter(isChanged).map((v) => v.visit_uuid), ...recs.map((r) => r.visit_uuid)]);
+  }
+  const visits = allVisits.filter((v) => visitIds.has(v.visit_uuid));
+  return { visits, recs, photos, deletions, allPhotos };
 }
 
-// Build the export as a set of named files (used by all three routes).
-export async function buildFiles() {
+export const isEmpty = (s) => !s.visits.length && !s.recs.length && !s.photos.length && !s.deletions.length;
+
+// Build the package as a set of named files.
+export async function buildFiles(scope = null) {
   const device = await getKV('device', 'W');
-  const records = await db.records.orderBy('created_at').toArray();
-  const photos = await db.photos.toArray();
+  const sel = await select(scope);
+  const { visits, recs, photos, deletions } = sel;
+  const visitBy = new Map(visits.map((v) => [v.visit_uuid, v]));
+  const recBy = new Map(recs.map((r) => [r.record_uuid, r]));
+  const photosOf = new Map();                                   // every photo of a record, for photo_files
+  for (const p of sel.allPhotos) photosOf.set(p.owner_uuid, [...(photosOf.get(p.owner_uuid) || []), p]);
   const now = new Date();
-  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-  const visits = new Map();
-  for (const r of records) if (!visits.has(r.visit_uuid)) visits.set(r.visit_uuid, r._visit);
   const files = {};
-  const photoRows = [];
-  for (const p of photos) {
-    const owner = records.find((r) => r.record_uuid === p.owner_uuid);
-    const name = `${(p.taken_at || '').slice(0, 10)}_test_${owner?.record_ref || 'unlinked'}_${p.uuid.slice(0, 6)}.jpg`;
-    files[`photos/${name}`] = new Uint8Array(await p.blob.arrayBuffer());
-    photoRows.push({ photo_uuid: p.uuid, file_name: name, owner_type: 'record', owner_uuid: p.owner_uuid,
-      question_name: '', taken_at: p.taken_at, lat: owner?.lat, lon: owner?.lon });
-    if (owner) owner.photo_files = owner.photo_files ? `${owner.photo_files}; ${name}` : name;
-  }
+  const photoRows = photos.map((p) => ({ photo_uuid: p.uuid, file_name: p.file_name, owner_type: 'record', owner_uuid: p.owner_uuid,
+    question_name: '', taken_at: asLocal(p.taken_at), lat: recBy.get(p.owner_uuid)?.lat, lon: recBy.get(p.owner_uuid)?.lon }));
+  for (const p of photos) files[`photos/${p.file_name}`] = new Uint8Array(await p.blob.arrayBuffer());
+  const recRows = recs.sort((a, b) => a.created_at.localeCompare(b.created_at)).map((r) => {
+    const v = visitBy.get(r.visit_uuid) || {};
+    const own = (photosOf.get(r.record_uuid) || []).sort((a, b) => a.seq - b.seq);
+    return { ...r, device: v.device || r.device, mode: v.mode, project_name: v.project_name, client: v.client,
+      site_name: v.site_name, date: v.date, vice_county: '', vc_number: '', photo_files: own.map((p) => p.file_name).join('; ') };
+  });
+  const scopeText = scope?.visit ? `re-export of visit ${visitBy.get(scope.visit)?.visit_ref}` : 'since last export';
+  const counts = { visits: visits.length, records: recs.length, form_entries: 0, repeat_rows: 0, photos: photoRows.length, deletions: deletions.length };
   const manifest = { format: 'flauna-field-export', format_version: 1, app_version: __APP_VERSION__, device,
-    export_uuid: crypto.randomUUID(), exported_at: localStamp(now), scope: 'stage-1 test records',
-    uksi_pack_date: (await getKV('pack_manifest'))?.uksi_db_date || '', forms: [],
-    counts: { visits: visits.size, records: records.length, form_entries: 0, repeat_rows: 0,
-      photos: photoRows.length, deletions: 0 } };
-  const results = await db.results.toArray();
+    export_uuid: crypto.randomUUID(), exported_at: offsetStamp(now), scope: scopeText,
+    uksi_pack_date: (await getKV('pack_manifest'))?.uksi_db_date || '', forms: [], counts };
   files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));
-  files['visits.csv'] = csv(VISIT_COLS, [...visits.values()]);
-  files['records.csv'] = csv(RECORD_COLS, records);
+  files['visits.csv'] = csv(VISIT_COLS, visits.sort((a, b) => a.created_at.localeCompare(b.created_at)));
+  files['records.csv'] = csv(RECORD_COLS, recRows);
   files['photos.csv'] = csv(PHOTO_COLS, photoRows);
-  files['points.geojson'] = strToU8(JSON.stringify({ type: 'FeatureCollection', features: records
-    .filter((r) => r.lat).map((r) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
+  if (deletions.length) files['deletions.csv'] = csv(DELETION_COLS, deletions);
+  files['points.geojson'] = strToU8(JSON.stringify({ type: 'FeatureCollection', features: recRows
+    .filter((r) => r.lat !== '' && r.lat != null).map((r) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
       properties: { kind: 'record', ref: r.record_ref, name: r.species_name, grid_ref: r.grid_ref } })) }));
-  files['stage1_test_results.txt'] = strToU8(results.map((r) => `${r.ok ? 'PASS' : 'FAIL'}  ${r.test}  ${r.detail}  (${r.at})`).join('\r\n'));
-  return { name: `Field_${device}_${stamp}.zip`, files, counts: manifest.counts };
+  return { name: `Field_${device}_${fileStamp(now)}.zip`, files, counts, scope: scopeText, builtAt: now.getTime(),
+    marks: { visits: visits.map((v) => v.visit_uuid), records: recs.map((r) => r.record_uuid),
+      photos: photos.map((p) => p.uuid), deletions: deletions.map((d) => d.item_uuid) } };
 }
 
-async function done(route, detail) {
-  await setKV('last_exported', new Date().toISOString());
-  await recordResult(`export route ${route}`, true, detail);
+// Mark what was exported (called only when the share or download has gone through).
+export async function markExported(b) {
+  const at = b.builtAt;
+  await db.visits.where('visit_uuid').anyOf(b.marks.visits).modify({ exported_at: at });
+  await db.records.where('record_uuid').anyOf(b.marks.records).modify({ exported_at: at });
+  await db.photos.where('uuid').anyOf(b.marks.photos).modify({ exported_at: at });
+  await db.deletions.where('item_uuid').anyOf(b.marks.deletions).modify({ exported_at: at });
+  await setKV('last_exported', new Date(at).toISOString());
+  await setKV('clear_offer', true);
 }
 
-// A: save the zip straight into a folder the user picks (OneDrive, if its provider allows it)
-export async function routeA(log) {
-  if (!window.showSaveFilePicker) {
-    await recordResult('export route A', false, 'showSaveFilePicker not available');
-    return log('Route A is not available in this browser.');
-  }
-  const { name, files } = await buildFiles();
-  const zip = zipSync(files, { level: 6 });
-  try {
-    const handle = await window.showSaveFilePicker({ suggestedName: name,
-      types: [{ description: 'Field app export', accept: { 'application/zip': ['.zip'] } }] });
-    const w = await handle.createWritable();
-    await w.write(new Blob([zip], { type: 'application/zip' }));
-    await w.close();
-    await done('A', `${name}, ${(zip.length / 1e6).toFixed(2)} MB saved via the file picker`);
-    log(`Saved ${name}. Check it arrived in OneDrive on the PC.`);
-  } catch (e) {
-    await recordResult('export route A', false, `${e.name}: ${e.message}`);
-    log(`Route A failed: ${e.name}: ${e.message}`);
-  }
-}
-
-// B: share the CSVs and photos as separate files (Chrome will not share a zip)
-export async function routeB(log) {
-  const { name, files } = await buildFiles();
-  const base = name.replace('.zip', '');
-  const shareFiles = Object.entries(files).map(([path, bytes]) => {
+// Route B: share the files one by one (Chrome will not share a zip; JSON goes as .txt).
+export async function routeB(b, log) {
+  const base = b.name.replace('.zip', '');
+  const shareFiles = Object.entries(b.files).map(([path, bytes]) => {
     let fname = `${base}__${path.replace(/\//g, '__')}`;
-    if (fname.endsWith('.json') || fname.endsWith('.geojson')) fname += '.txt';    // json is not on Chrome's list
+    if (fname.endsWith('.json') || fname.endsWith('.geojson')) fname += '.txt';
     const type = fname.endsWith('.jpg') ? 'image/jpeg' : fname.endsWith('.csv') ? 'text/csv' : 'text/plain';
     return new File([bytes], fname, { type });
   });
   if (!navigator.canShare?.({ files: shareFiles })) {
     await recordResult('export route B', false, 'canShare refused these files');
-    return log('Route B: this phone will not share these files.');
+    log('This phone will not share these files. Use Download instead.');
+    return false;
   }
   try {
     await navigator.share({ files: shareFiles, title: base });
-    await done('B', `${shareFiles.length} files shared`);
-    log(`Shared ${shareFiles.length} files. Check they arrived in OneDrive.`);
   } catch (e) {
     await recordResult('export route B', false, `${e.name}: ${e.message}`);
-    log(`Route B failed or was cancelled: ${e.name}`);
+    log(e.name === 'AbortError' ? 'Share cancelled. Nothing was marked as exported.' : `Share failed: ${e.name}. Nothing was marked as exported.`);
+    return false;
   }
+  await markExported(b);
+  await recordResult('export route B', true, `${shareFiles.length} files shared`);
+  log(`Shared ${shareFiles.length} files. Check they arrived in OneDrive.`);
+  return true;
 }
 
-// C: plain download of the zip (always works; then upload it in the OneDrive app)
-export async function routeC(log) {
-  const { name, files } = await buildFiles();
-  const zip = zipSync(files, { level: 6 });
+// Route C: plain download of the zip (always works; then upload it in the OneDrive app).
+export async function routeC(b, log) {
+  const zip = zipSync(b.files, { level: 6 });
   const url = URL.createObjectURL(new Blob([zip], { type: 'application/zip' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  const a = Object.assign(document.createElement('a'), { href: url, download: b.name });
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  await done('C', `${name}, ${(zip.length / 1e6).toFixed(2)} MB downloaded`);
-  log(`Downloaded ${name}. Upload it from Downloads in the OneDrive app.`);
+  await markExported(b);
+  await recordResult('export route C', true, `${b.name}, ${(zip.length / 1e6).toFixed(2)} MB downloaded`);
+  log(`Downloaded ${b.name}. Upload it from Downloads in the OneDrive app.`);
+  return true;
 }

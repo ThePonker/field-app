@@ -4,25 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#4a7c59">
-  <title>Field app – stage 1 test</title>
+  <title>Field app</title>
   <link rel="icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
   <header id="banner" class="banner"></header>
   <main>
-    <section id="screen-status" class="screen"></section>
-    <section id="screen-packs" class="screen" hidden></section>
+    <section id="screen-visits" class="screen"></section>
     <section id="screen-record" class="screen" hidden></section>
     <section id="screen-map" class="screen screen-map" hidden><div id="map"></div><p id="map-status" class="note"></p></section>
     <section id="screen-export" class="screen" hidden></section>
+    <section id="screen-more" class="screen" hidden></section>
   </main>
   <nav class="tabs">
-    <button data-screen="status" class="on">Status</button>
-    <button data-screen="packs">Packs</button>
+    <button data-screen="visits" class="on">Visits</button>
     <button data-screen="record">Record</button>
     <button data-screen="map">Map</button>
     <button data-screen="export">Export</button>
+    <button data-screen="more">More</button>
   </nav>
   <input id="camera-input" type="file" accept="image/*" capture="environment" hidden>
   <input id="pack-input" type="file" accept=".zip,.pmtiles,application/zip,application/octet-stream" multiple hidden>

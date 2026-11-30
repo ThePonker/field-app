@@ -4,16 +4,16 @@ import pkg from './package.json' with { type: 'json' };
 
 export default defineConfig({
   base: './',
-  define: { __APP_VERSION__: JSON.stringify(`${pkg.version}-stage1`) },
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   build: { target: 'es2022', chunkSizeWarningLimit: 1500 },
   plugins: [
     VitePWA({
       registerType: 'prompt',
       injectRegister: false,
       manifest: {
-        name: 'Field app (stage 1 test)',
+        name: 'Field app',
         short_name: 'Field app',
-        description: 'Flauna Ecology field recording – stage 1 phone test',
+        description: 'Flauna Ecology field recording',
         theme_color: '#4a7c59',
         background_color: '#fbfaf6',
         display: 'standalone',

@@ -1,7 +1,8 @@
 // Photos through the phone's own camera app (one shot per opening), resized to about 2,000 px
 // on the phone. The record is saved before the camera opens, so if Android closes the app while
 // the camera is up, nothing is lost and the same record reopens.
-import { db, setKV, getKV, uuid } from './db.js';
+import { setKV, getKV } from './db.js';
+import { addPhoto } from './store.js';
 
 const LONG_SIDE = 2000;
 
@@ -31,9 +32,8 @@ export async function takePhotoFrom(input) {
   await setKV('camera_pending', null);
   if (!file) return null;
   const { blob, w, h, originalBytes } = await resize(file);
-  const photo = { uuid: uuid(), owner_uuid: pending?.owner || null, blob, w, h,
-    bytes: blob.size, original_bytes: originalBytes, taken_at: new Date().toISOString() };
-  await db.photos.put(photo);
+  const photo = await addPhoto(pending?.owner, { blob, w, h, bytes: blob.size, original_bytes: originalBytes });
+  if (!photo) return null;       // the record was deleted while the camera was open
   return photo;
 }
 
