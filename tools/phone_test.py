@@ -218,8 +218,8 @@ def run(ph, ctx, base):
     check(ph.title() == "Excursio" and [b.inner_text() for b in ph.query_selector_all(".tabs button")] == ["Visits", "Record", "Map", "Export", "More"],
           "app is Excursio with tabs Visits, Record, Map, Export, More")
     man = ph.evaluate("async () => (await fetch('manifest.webmanifest')).json()")
-    check(man["name"] == "Excursio" and man["short_name"] == "Excursio" and man["display"] == "standalone" and len(man["icons"]) == 2,
-          "web manifest: name Excursio, standalone, icons (installable)")
+    check(man["name"] == "Excursio" and man["short_name"] == "Excursio" and man["display"] == "standalone" and any("maskable" in (i.get("purpose") or "") for i in man["icons"]) and len(man["icons"]) == 3,
+          "web manifest: name Excursio, standalone, 192 and 512 icons plus a maskable one (installable)")
     if ph.seen("#not-now"):
         ph.click("#not-now")
     ph.answer = False
