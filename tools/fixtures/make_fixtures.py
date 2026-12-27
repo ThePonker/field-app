@@ -34,7 +34,7 @@ def parts(new):
         lists["usage"] = USAGE
         jobs[0].update(job_id=11, mode="Commercial", sub_locations=["Comp 1", "Comp 2"], visits=[
             {"year": YEAR, "date": f"{YEAR}-01-02", "visit_number": 2, "site_name": "Murrell Green"},
-            {"year": YEAR, "date": f"{YEAR}-01-03", "visit_number": 2, "site_name": "Murrell Green"},
+            {"year": YEAR, "date": f"{YEAR}-01-03", "visit_number": 2, "site_name": "Hook Common"},
             {"year": YEAR - 1, "date": f"{YEAR - 1}-05-05", "visit_number": 7, "site_name": "Murrell Green"}])
         jobs[1].update(job_id=12, mode="Commercial")
         jobs += [{"job_id": 1, "mode": "Personal", "name": "Personal", "project_name": "", "client": "", "embargo_until": "",

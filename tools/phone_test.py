@@ -1,4 +1,4 @@
-"""Excursio 0.4.0 checks: headless Chrome with Pixel 7 emulation against `vite preview`.
+"""Excursio 0.4.x checks: headless Chrome with Pixel 7 emulation against `vite preview`.
 
 One command, from the repo folder (builds the app and the fixtures first, takes a few minutes):
 
@@ -30,6 +30,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).resolve().parent
+APP_VERSION = json.loads((HERE.parent / 'package.json').read_text())['version']
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE / "fixtures"))
 import make_fixtures  # noqa: E402
@@ -260,8 +261,8 @@ def run(ph, ctx, base):
     check(not ph.seen("#overlay [data-l=W]"), "device letter is asked once only")
     ph.click("#back")
     ph.wait_for_selector("#go-packs")
-    check(ph.locator("#go-packs, #storage, #clear-test, #go-check").count() == 4 and "Version 0.4.0" in ph.text("#screen-more"),
-          f"More: Packs, Storage, Clear test data, Phone check, version 0.4.0 ({ph.text('#screen-more')!r})")
+    check(ph.locator("#go-packs, #storage, #clear-test, #go-check").count() == 4 and f"Version {APP_VERSION}" in ph.text("#screen-more"),
+          f"More: Packs, Storage, Clear test data, Phone check, version {APP_VERSION} ({ph.text('#screen-more')!r})")
     more = ph.text("#screen-more")
     check(not any(w in more for w in ("Pinned", "Theme", "8 figures", "Check for update", "Clear exported")), "More has none of the removed items")
     check(ph.input_value("#def-rec") == "Heeney, W.J.", "default recorder kept from before")
@@ -279,9 +280,20 @@ def run(ph, ctx, base):
     jobs_a = ph.locator("#job option").all_inner_texts()
     check(jobs_a[1:] == ["Hook"], f"only the client's jobs are listed ({jobs_a[1:]})")
     ph.select_option("#job", label="Hook")
-    ph.has("#trip-hint", "Last visit here: visit 2")
+    ph.has("#trip-hint", "Last visit: visit 2")
     check(ph.input_value("#vno") == "2" and "2–3 Jan" in ph.text("#trip-hint"), f"Visit no. filled from the pack with dates ({ph.text('#trip-hint')[:40]})")
+    check("New trip? Tap ▲" in ph.text("#trip-hint") and "warnbox" in (ph.locator("#trip-hint").get_attribute("class") or ""),
+          "0.4.1: last visit over a week ago → amber 'New trip? Tap ▲' reminder, number unchanged")
+    check(ph.seen("#site-more"), "0.4.1: ▾ shown once the job has sites")
+    ph.click("#site-more")
+    picks = ph.locator("#site-pick button").all_inner_texts()
+    check(picks == ["Hook Common", "Murrell Green"], f"0.4.1: ▾ lists this job's sites ({picks})")
+    ph.click("#site-pick button:has-text('Hook Common')")
+    check(ph.input_value("#site") == "Hook Common" and not ph.seen("#site-pick"), "0.4.1: tapping a site fills the box")
+    ph.fill("#site", "")
     ph.click("#v-up")
+    time.sleep(0.3)
+    check("New trip?" not in ph.text("#trip-hint"), "0.4.1: the reminder goes once ▲ is pressed")
     up = ph.input_value("#vno")
     ph.click("#v-down")
     ph.click("#v-down")
@@ -307,7 +319,7 @@ def run(ph, ctx, base):
     check(ph.input_value("#vno") == "3" and not ph.seen("#weather-box"), "Personal: number by job + site; no weather")
     check(ph.locator("#pjobs option[value='Garden study']").count() == 1, "Personal jobs from the pack are offered")
     ph.click("#m-commercial")
-    ph.fill("#site", "Murrell Green")
+    ph.fill("#site", "murrell  green")  # 0.4.1: saved as the known spelling
     ph.has("#trip-hint", "visit 2")
     ph.click("#rec-btn")
     ph.fill("#recorder", "Potts, K.")
@@ -757,7 +769,7 @@ def run(ph, ctx, base):
     z, t = read_zip(zip1)
     man = json.loads(z.read("manifest.json"))
     check((man["format"], man["format_version"], man["app_version"], man["device"], man["scope"], man["uksi_pack_date"][:4]) ==
-          ("excursio-export", 1, "0.4.0", "W", "since last export", str(TODAY.year)), "manifest fields")
+          ("excursio-export", 1, APP_VERSION, "W", "since last export", str(TODAY.year)), "manifest fields")
     v = {x["visit_ref"]: x for x in t["visits"]}
     a, b, c = v["W-V0002"], v["W-V0003"], v["W-V0004"]
     check((a["job_id"], a["job_name"], a["project_name"], a["client"], a["embargo_until"], a["site_name"], a["site_gridref"], a["job_visit_number"]) ==

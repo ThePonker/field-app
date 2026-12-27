@@ -3,7 +3,7 @@ import { db, getKV } from './db.js';
 import * as nav from './nav.js';
 import * as store from './store.js';
 import * as P from './pack.js';
-import { visitNumberInfo, yearOf } from './trips.js';
+import { visitNumberInfo, yearOf, jobSites } from './trips.js';
 import { header, datalist, weatherHtml, wireWeather, readWeather } from './ui.js';
 import { esc, todayISO, hhmm, lc } from './util.js';
 
@@ -32,9 +32,11 @@ export async function renderNewVisit(el, { uuid } = {}) {
       <label>Mode</label>
       <div class="seg"><button type="button" id="m-personal">Personal</button><button type="button" id="m-commercial">Commercial</button></div>
       <label for="site">Site name</label>
-      <input type="text" id="site" list="site-list" autocomplete="off" placeholder="Type a site name" value="${esc(v.site_name)}">
+      <div class="siterow"><input type="text" id="site" list="site-list" autocomplete="off" placeholder="Type a site name" value="${esc(v.site_name)}">
+        <button type="button" id="site-more" aria-label="This job's sites">▾</button></div>
       ${datalist('site-list', [...sites.map((s) => s.site_name), ...earlier])}
-      <div class="hint">Suggestions from your Observatum sites appear as you type.</div>
+      <div id="site-pick" class="card" hidden></div>
+      <div class="hint" id="site-hint">Suggestions from your Observatum sites appear as you type.</div>
       <div id="commercial-box">
         <label for="client">Client</label>
         <select id="client"><option value="-1">Choose a client…</option>${clients.map((x, i) => `<option value="${i}">${esc(x || '(no client)')}</option>`).join('')}</select>
@@ -113,12 +115,30 @@ export async function renderNewVisit(el, { uuid } = {}) {
     st.scope = scope;
     if (!st.manual) { st.number = info.number; $('#vno').value = info.number; }
     const personal = st.mode === 'Personal';
+    await paintSites(d);
     $('#vno-label').textContent = `Visit no. (${personal ? 'this Personal job and site' : `this job, ${yearOf(d.date)}`})`;
-    $('#trip-hint').textContent = fixed ? 'This visit has pots or traps numbered on it, so its job and visit number stay as they are.'
+    const daysAgo = info.lastDate ? Math.round((Date.parse(d.date) - Date.parse(info.lastDate)) / 864e5) : 0;
+    const nudge = !fixed && info.last && st.number === info.last && daysAgo > 7;
+    $('#trip-hint').classList.toggle('warnbox', !!nudge);
+    $('#trip-hint').textContent = nudge ? `Last visit: visit ${info.last}, ${info.dates} (${daysAgo} days ago). New trip? Tap ▲.`
+      : fixed ? 'This visit has pots or traps numbered on it, so its job and visit number stay as they are.'
       : !info.last ? `No visit on this ${personal ? 'site' : 'job'} yet this year, so it starts at 1.`
         : `Last visit here: visit ${info.last} (${info.dates}). Keep ${info.last} for the same trip; ▲ for a new trip. A trip keeps one number for several sites or days. Numbers start at 1 each year.${personal ? ' Personal numbers are used only on sample labels.' : ''}`;
   }
-  const setNumber = (n) => { st.manual = true; st.number = Math.max(1, n); $('#vno').value = st.number; };
+  const setNumber = (n) => { st.manual = true; st.number = Math.max(1, n); $('#vno').value = st.number; number(); };
+
+  // This job's sites: ▾ shows them; one tap fills the box with the spelling already used
+  let shown = [];
+  async function paintSites(d) {
+    shown = d.mode === 'Commercial' && !d.job_name ? [] : await jobSites(d, P.packJobOf(jobs, d));
+    $('#site-more').hidden = !shown.length;
+    if (!shown.length) $('#site-pick').hidden = true;
+    $('#site-pick').innerHTML = shown.map((s, i) => `<button type="button" class="chip" data-i="${i}">${esc(s)}</button>`).join(' ');
+    $('#site-hint').textContent = shown.length ? `▾ shows the ${shown.length} site${shown.length > 1 ? 's' : ''} already used on this job; typing also suggests your other sites.`
+      : 'Suggestions from your Observatum sites appear as you type.';
+  }
+  $('#site-more').onclick = () => { $('#site-pick').hidden = !$('#site-pick').hidden; };
+  $('#site-pick').onclick = (e) => { const b = e.target.closest('button[data-i]'); if (!b) return; $('#site').value = shown[+b.dataset.i]; $('#site-pick').hidden = true; number(); };
   $('#v-up').onclick = () => setNumber(st.number + 1);
   $('#v-down').onclick = () => setNumber(st.number - 1);
   $('#vno').onchange = () => { const n = $('#vno').value.trim(); setNumber(/^\d+$/.test(n) ? +n : st.number); };
@@ -153,6 +173,10 @@ export async function renderNewVisit(el, { uuid } = {}) {
   let saving = false;
   $('#save').onclick = async () => {
     const d = draft();
+    // a name that matches a known site apart from capitals or spaces takes the spelling already used
+    const norm = (x) => lc(x).replace(/\s+/g, ' ').trim();
+    const known = [...shown, ...sites.map((s) => s.site_name), ...earlier].find((x) => x && norm(x) === norm(d.site_name));
+    if (known) { d.site_name = known; $('#site').value = known; }
     if (d.mode === 'Commercial' && !d.job_name) { $('#msg').textContent = d.unlisted ? 'Type the job name.' : 'Pick the client and job (or “Job not listed”).'; return; }
     if (!d.site_name) { $('#msg').textContent = 'Type the site name.'; return; }
     if (saving) return;

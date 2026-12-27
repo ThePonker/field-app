@@ -26,7 +26,18 @@ export async function visitNumberInfo(draft, packJob, excludeUuid = null) {
     if (h.key === key && yearOf(h.date) === year && siteOk(h.site)) held.push({ number: +h.number, date: h.date });
   }
   const last = held.reduce((m, h) => Math.max(m, h.number || 0), 0);
-  return { last, number: last || 1, dates: dateSpan(held.filter((h) => h.number === last).map((h) => h.date)) };
+  const lastDates = held.filter((h) => h.number === last).map((h) => h.date).filter(Boolean).sort();
+  return { last, number: last || 1, dates: dateSpan(lastDates), lastDate: lastDates[lastDates.length - 1] || '' };
+}
+
+// The site names already used on this job (pack + this phone + cleared visits), for the New visit pick list
+export async function jobSites(draft, packJob) {
+  const key = jobKey(draft), out = new Map();
+  const add = (s) => { const t = String(s || '').trim(); if (t && !out.has(lc(t))) out.set(lc(t), t); };
+  for (const p of packJob?.visits || []) add(p.site_name);
+  for (const v of await db.visits.toArray()) if (jobKey(v) === key) add(v.site_name);
+  for (const h of await getKV('visit_history', [])) if (h.key === key) add(h.site);
+  return [...out.values()].sort((a, b) => a.localeCompare(b));
 }
 
 async function visitsWhere(test) {
