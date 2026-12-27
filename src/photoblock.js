@@ -1,41 +1,21 @@
-// The photos block of the point, sample, trap and emptying screens: thumbnails, Add photo, Remove.
-// The item is saved before the camera opens, so nothing is lost if Android closes the app.
-import * as nav from './nav.js';
+// Thumbnails of an item's photos; tap one to see it large or remove it.
 import * as store from './store.js';
-import * as camera from './camera.js';
+import { sheet, closeSheet } from './ui.js';
 import { esc } from './util.js';
 
-export const photosHtml = (photos) => `
-    <h3>Photos</h3>
-    <div class="photos" id="photos">${photos.map((p) => `<figure><img src="${URL.createObjectURL(p.blob)}" alt="${esc(p.file_name)}">
-      <button data-del-photo="${esc(p.uuid)}">Remove</button></figure>`).join('')}</div>
-    <p><button id="photo">Add photo</button><br><span class="note">Taking a photo saves this first.</span></p>`;
+export const thumbsHtml = (photos) => `<div class="photos" id="photos">${photos.map((p) =>
+  `<button type="button" class="thumb" data-photo="${esc(p.uuid)}"><img src="${URL.createObjectURL(p.blob)}" alt="${esc(p.file_name)}"></button>`).join('')}</div>`;
 
-// persist() saves the item and returns its uuid (or null if something is missing);
-// back(uuid) = { screen, params } for the same item afterwards.
-export function wirePhotos(el, { photos, persist, back }) {
-  const input = document.querySelector('#camera-input');
-  el.querySelector('#photo').onclick = async () => {
-    const id = await persist();
-    if (id) await camera.openCamera(id, input, back(id));
-  };
-  input.onchange = async () => {
-    try {
-      const p = await camera.takePhotoFrom(input);
-      if (p) { const b = back(p.owner_uuid); await nav.go(b.screen, { ...b.params, note: `Photo saved: ${p.w}×${p.h}, ${(p.bytes / 1e6).toFixed(2)} MB` }); }
-    } catch (e) {
-      const log = el.querySelector('#item-log');
-      if (log) log.textContent = `Photo failed: ${e.message}`;
-    }
-  };
-  el.querySelectorAll('[data-del-photo]').forEach((b) => {
-    b.onclick = async () => {
-      const p = photos.find((x) => x.uuid === b.dataset.delPhoto);
-      const note = p.exported_at != null ? ' It was exported before, so the deletion will be listed in the next export.' : '';
-      if (!confirm(`Remove photo ${p.file_name}?${note}`)) return;
-      await store.deletePhoto(p.uuid);
-      const t = back(p.owner_uuid);
-      nav.go(t.screen, t.params);
+// after() redraws the screen once a photo has been removed
+export function wireThumbs(el, photos, after) {
+  el.querySelectorAll('[data-photo]').forEach((b) => {
+    b.onclick = () => {
+      const p = photos.find((x) => x.uuid === b.dataset.photo);
+      const s = sheet(`<img class="large" src="${URL.createObjectURL(p.blob)}" alt="${esc(p.file_name)}">
+        <p class="note">${esc(p.file_name)}${p.exported_at != null ? ' · exported before: removing it is listed in the next export' : ''}</p>
+        <button type="button" class="danger" id="photo-remove">Remove photo</button><button type="button" class="cancel" id="photo-close">Close</button>`);
+      s.querySelector('#photo-close').onclick = closeSheet;
+      s.querySelector('#photo-remove').onclick = async () => { closeSheet(); await store.deletePhoto(p.uuid); after(); };
     };
   });
 }

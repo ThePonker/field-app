@@ -6,6 +6,7 @@ import { formCols, repeatCols, definition, FORM_IDS, VERSION } from './forms_bui
 import { labelOf } from './entries.js';
 import { potLabel, CONDITIONS, isTrapMethod, shortName } from './sampling.js';
 
+
 const names = (photos, uuid) => (photos.get(uuid) || []).sort((a, b) => a.seq - b.seq).map((p) => p.file_name).join('; ');
 
 // sel: { ents, rows, allEntries, allVisits }; photosOf: owner uuid -> every photo of it; lists: the phone pack's lists
@@ -22,7 +23,8 @@ export function formFiles(sel, photosOf, lists) {
     if (ents.length) {
       files[`forms/${id}_v${VERSION}.csv`] = csv(formCols(id), ents.map((e) => {
         const v = visitBy.get(e.visit_uuid) || {};
-        return { ...e, project_name: v.project_name, client: v.client, site_name: v.site_name, date: v.date, photo: names(photosOf, e.entry_uuid) };
+        return { ...e, device: v.device || e.device, project_name: v.project_name, client: v.client, site_name: v.site_name, date: v.date, trap_name: '',
+          photo: names(photosOf, e.entry_uuid) };
       }));
       for (const e of ents) {
         if (e.lat !== '' && e.lat != null) {
@@ -33,7 +35,7 @@ export function formFiles(sel, photosOf, lists) {
     if (rows.length) {
       files[`forms/${id}_v${VERSION}__sample.csv`] = csv(repeatCols(id), rows.sort((a, b) => a.parent_uuid.localeCompare(b.parent_uuid) || a.row_number - b.row_number).map((r) => {
         const date = visitBy.get(parentOf.get(r.parent_uuid)?.visit_uuid)?.date || '';
-        return { ...r, method_short: shortName(r.method), pot_label: potLabel(date, r.label), photo: names(photosOf, r.row_uuid) };
+        return { ...r, method_short: shortName(r.method), pot_label: potLabel(date, r.label), photo: '' };
       }));
     }
     files[`form_definitions/${id}_v${VERSION}.json`] = strToU8(JSON.stringify(definition(id, defLists), null, 2));

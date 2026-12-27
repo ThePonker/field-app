@@ -3,3 +3,4 @@ dist/
 *.pmtiles
 *.mbtiles
 phone_pack_*.zip
+__pycache__/

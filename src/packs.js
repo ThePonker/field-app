@@ -5,7 +5,9 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { getKV, setKV, saveMapPack, recordResult } from './db.js';
 import * as species from './species.js';
 
+// Returns true if a phone pack was loaded
 export async function openFiles(files, log) {
+  let phone = false;
   for (const f of files) {
     if (f.name.toLowerCase().endsWith('.pmtiles')) {
       log(`Copying map pack ${f.name} (${(f.size / 1e6).toFixed(1)} MB)…`);
@@ -15,11 +17,12 @@ export async function openFiles(files, log) {
       log(`Map pack ${f.name} stored in ${s} s.`);
       await recordResult('map pack stored', true, `${f.name}, ${(f.size / 1e6).toFixed(1)} MB in ${s} s`);
     } else if (f.name.toLowerCase().endsWith('.zip')) {
-      await openPhonePack(f, log);
+      phone = (await openPhonePack(f, log)) || phone;
     } else {
       log(`Not a pack: ${f.name}`);
     }
   }
+  return phone;
 }
 
 async function openPhonePack(f, log) {
@@ -41,6 +44,7 @@ async function openPhonePack(f, log) {
   const ms = await species.load(await getKV('pack_species.json'), await getKV('pack_used.json'));
   log(`Phone pack loaded: ${manifest.counts.taxa} taxa; search index built in ${ms} ms.`);
   await recordResult('phone pack opened', true, `${manifest.counts.taxa} taxa, index ${ms} ms`);
+  return true;
 }
 
 // On start-up: rebuild the species index from the stored pack, if there is one.
@@ -50,7 +54,3 @@ export async function restore() {
   return null;
 }
 
-export async function lists() {
-  const t = await getKV('pack_lists.json');
-  return t ? JSON.parse(t) : null;
-}

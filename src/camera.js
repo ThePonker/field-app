@@ -1,8 +1,11 @@
-// Photos through the phone's own camera app (one shot per opening), resized to about 2,000 px
-// on the phone. The record is saved before the camera opens, so if Android closes the app while
-// the camera is up, nothing is lost and the same record reopens.
+// Photos: through the phone's own camera app (one shot per opening) or chosen from the gallery, resized to
+// about 2,000 px on the phone. The item is saved before the camera opens, so if Android closes the app
+// while the camera is up, nothing is lost and the same screen reopens.
 import { setKV, getKV } from './db.js';
 import { addPhoto } from './store.js';
+import { readExif } from './exif.js';
+import * as nav from './nav.js';
+import { $ } from './util.js';
 
 const LONG_SIDE = 2000;
 
@@ -19,27 +22,58 @@ export async function resize(file) {
   return { blob, w, h, originalBytes: file.size };
 }
 
-// Remember which record (or point, trap, sample) the camera is for, then open the camera.
-// `back` = { screen, params } is where to return to if the app is reopened (a record by default).
-export async function openCamera(ownerUuid, input, back = null) {
-  await setKV('camera_pending', { owner: ownerUuid, at: Date.now(), ...(back || {}) });
+async function add(owner, file, extra = {}) {
+  const { blob, w, h, originalBytes } = await resize(file);
+  return addPhoto(owner, { blob, w, h, bytes: blob.size, original_bytes: originalBytes, ...extra });
+}
+
+async function back(to, note) {
+  if (to) await nav.go(to.screen, { ...to.params, note });
+}
+
+async function fromCamera(input) {
+  const file = input.files?.[0];
+  const pending = await getKV('camera_pending');
+  await setKV('camera_pending', null);
+  if (!file || !pending) return;
+  try {
+    const p = await add(pending.owner, file);
+    await back(pending, p ? 'Photo saved.' : '');       // no photo if the item was deleted while the camera was open
+  } catch (e) {
+    await back(pending, `Photo failed: ${e.message}`);
+  }
+}
+
+export const listen = () => { $('#camera-input').onchange = () => fromCamera($('#camera-input')); };
+
+// `to` = { screen, params } to come back to
+export async function openCamera(ownerUuid, to) {
+  await setKV('camera_pending', { owner: ownerUuid, at: Date.now(), ...to });
+  const input = $('#camera-input');
+  listen();
   input.value = '';
   input.click();
 }
 
-export async function takePhotoFrom(input) {
-  const file = input.files?.[0];
-  const pending = await getKV('camera_pending');
-  await setKV('camera_pending', null);
-  if (!file) return null;
-  const { blob, w, h, originalBytes } = await resize(file);
-  const photo = await addPhoto(pending?.owner, { blob, w, h, bytes: blob.size, original_bytes: originalBytes });
-  if (!photo) return null;       // the record was deleted while the camera was open
-  return photo;
+export function openGallery(ownerUuid, to) {
+  const input = $('#gallery-input');
+  input.value = '';
+  input.onchange = async () => {
+    let note = 'Photo saved.';
+    for (const file of [...input.files]) {
+      try {
+        await add(ownerUuid, file, { gallery: true, ...(await readExif(file)) });
+      } catch (e) {
+        note = `Photo failed: ${e.message}`;
+      }
+    }
+    await back(to, note);
+  };
+  input.click();
 }
 
 // True if the page was reloaded while the camera was open (Android closed the app).
 export async function cameBackAfterReload() {
   const pending = await getKV('camera_pending');
-  return pending && Date.now() - pending.at < 10 * 60 * 1000 ? pending : null;
+  return pending?.screen && Date.now() - pending.at < 10 * 60 * 1000 ? pending : null;
 }

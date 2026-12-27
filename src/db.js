@@ -61,6 +61,28 @@ db.version(3).stores({
   rows: 'row_uuid, parent_uuid',
 });
 
+// Version 4 (Excursio 0.4.0): same stores. Anything already on the phone was recorded on 0.2 or 0.3 (test
+// data): it is marked old, so it can be offered for clearing (never cleared without a tap), and old visits
+// get the new fields. mod is not changed, so nothing is re-exported because of the upgrade.
+db.version(4).stores({
+  kv: 'key',
+  visits: 'visit_uuid, created_at',
+  deletions: 'item_uuid',
+  records: 'record_uuid, created_at, visit_uuid',
+  photos: 'uuid, owner_uuid',
+  results: 'test',
+  entries: 'entry_uuid, visit_uuid, form_id, created_at, trap_uuid',
+  rows: 'row_uuid, parent_uuid',
+}).upgrade(async (tx) => {
+  let n = 0;
+  await tx.table('visits').toCollection().modify((v) => {
+    n++;
+    Object.assign(v, { old: true, job_id: v.job_id ?? '', job_visit_number: v.job_visit_number || 1 });
+  });
+  await tx.table('deletions').toCollection().modify((d) => { n++; d.old = true; });
+  if (n) await tx.table('kv').put({ key: 'old_data', value: true });
+});
+
 export async function getKV(key, fallback = null) {
   const row = await db.kv.get(key);
   return row ? row.value : fallback;
@@ -80,13 +102,15 @@ export function uuid() {
 }
 
 // Next readable reference with the device letter: W-0001 (records), W-V0001 (visits), W-F0001 (form entries)
-export async function nextRef(kind) {
-  const letter = await getKV('device', 'W');
-  const key = `counter_${kind}`;
-  const n = (await getKV(key, 0)) + 1;
-  await setKV(key, n);
-  const prefix = kind === 'visit' ? 'V' : kind === 'form' ? 'F' : '';
-  return `${letter}-${prefix}${String(n).padStart(4, '0')}`;
+export function nextRef(kind) {
+  return db.transaction('rw', db.kv, async () => {          // one at a time, so two quick taps never share a number
+    const letter = await getKV('device', 'W');
+    const key = `counter_${kind}`;
+    const n = (await getKV(key, 0)) + 1;
+    await setKV(key, n);
+    const prefix = kind === 'visit' ? 'V' : kind === 'form' ? 'F' : '';
+    return `${letter}-${prefix}${String(n).padStart(4, '0')}`;
+  });
 }
 
 // ---- private file space (OPFS) for map packs ---------------------------------------------

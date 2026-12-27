@@ -1,104 +1,76 @@
-// The "Where" block shared by records, sample points and traps: the best live GPS fix, Lock grid ref,
-// the 20 m "far from the lock" warning and a typed grid ref. It reads and writes nothing but the
-// per-visit lock (gridlock.js); the screen decides what to do with the place it gets from resolve().
-import * as gps from './gps.js';
-import { createBestFix } from './bestfix.js';
-import * as gridlock from './gridlock.js';
+// The "Where" card of record details, sample points and traps: the grid ref, Lock, On map and Type ref.
+// st.loc = the place held for this item (saved, locked, typed or from the map); null = follow the GPS.
+import * as locate from './locate.js';
 import { parseTyped } from './typedref.js';
+import { placeOnMap } from './pinmap.js';
+import { esc, spacedRef } from './util.js';
 
-export const placeHtml = () => `
-    <div class="fixrow"><div class="fix" id="fix">–</div><button type="button" id="lock" disabled>🔒 Lock</button></div>
-    <p class="note" id="fix-note">Waiting for GPS…</p>
-    <p class="note" id="best-note"></p>
-    <p class="same" id="same-note" hidden></p>
-    <p><button id="use-gps" hidden>Change to where I am now</button></p>
-    <div class="lockbox" id="locked-box" hidden><span id="locked-text"></span><button type="button" id="unlock">Unlock</button></div>
-    <div class="far-warn" id="far-warn" hidden><span id="far-text"></span><button type="button" id="unlock-far">Unlock</button></div>
-    <label>Or type a grid ref</label>
-    <input type="text" id="typed" autocomplete="off" autocapitalize="characters" placeholder="e.g. SU7453 or SU74235385">
-    <p class="bad" id="typed-msg"></p>`;
+export const whereHtml = ({ lockable = true, extra = '' } = {}) => `
+  <div class="card where">
+    <div class="between"><b class="caps">Where</b><span class="locked-tag" id="locked-tag" hidden>LOCKED</span></div>
+    <div class="ref" id="ref">–</div>
+    <div class="note" id="ref-note">GPS · waiting for a fix</div>
+    ${extra}
+    <div class="btnrow">
+      ${lockable ? '<button type="button" id="lock" disabled>Lock</button>' : ''}
+      <button type="button" id="on-map">On map</button>
+      <button type="button" id="type-ref">Type ref</button>
+    </div>
+    <div id="type-box" hidden>
+      <label for="typed">Grid reference (letters + 4, 6, 8 or 10 figures)</label>
+      <input type="text" id="typed" autocomplete="off" autocapitalize="characters" placeholder="e.g. SX 7393 8812">
+      <div class="note" id="typed-msg"></div>
+      <div class="btnrow"><button type="button" class="primary" id="use-typed">Use this ref</button><button type="button" class="cancel" id="cancel-typed">Cancel</button></div>
+    </div>
+  </div>`;
 
-// opts: visit; fixed = a place already fixed (saved, or carried over); fromRef = "Same place as …";
-// useLock = false when editing something that has its own place; onChange = called after every refresh.
-export async function initPlace(el, { visit, fixed = null, fromRef = '', useLock = true, onChange = null }) {
+const SOURCE = { GPS: 'GPS', locked: 'Locked', typed: 'Typed', map: 'Placed on the map', site: 'Site grid ref' };
+
+// loc = the item's stored place; follow = show the live fix while there is none; onSet(loc) is called when
+// the user locks, types or picks a place
+export function initWhere(el, { loc = null, onSet = null, follow = true } = {}) {
   const q = (s) => el.querySelector(s);
-  const st = { fixed, fromRef, fix: null, best: null, lock: useLock ? await gridlock.getLock(visit.visit_uuid) : null };
-  const bestFix = createBestFix();
-  const far = gridlock.createFarWatch();
-  const usedPlace = () => st.fixed || (useLock && st.lock) || null;
-
-  const showPlace = () => {
-    const f = usedPlace() || st.best;
-    q('#fix').textContent = f?.gridref || (st.best && !st.best.gridref ? 'no grid ref' : '–');
-    q('#use-gps').hidden = !st.fixed;
-    q('#same-note').hidden = !(st.fixed && st.fromRef);
-    q('#same-note').textContent = `Same place as ${st.fromRef || ''}`;
-    if (st.fixed) q('#fix-note').textContent = `${st.fixed.source === 'GPS' ? 'GPS' : st.fixed.source} · ${st.fixed.precision} m square`;
-    else if (useLock && st.lock) q('#fix-note').textContent = `Using the locked place · ${st.lock.precision} m square`;
-    else if (st.best) q('#fix-note').textContent = `±${st.best.acc} m · ${st.best.precision} m square · ${st.best.lat}, ${st.best.lon}`;
-    q('#best-note').textContent = st.best ? `best of last 30 s: ±${st.best.acc} m` : '';
-    const ok = !!st.best?.gridref;
-    q('#lock').hidden = !!st.lock;
-    q('#lock').disabled = !ok;
-    q('#lock').classList.toggle('primary', ok && st.best.precision <= 10);
-    q('#locked-box').hidden = !st.lock;
-    if (st.lock) q('#locked-text').textContent = `🔒 Locked: ${st.lock.gridref} (±${st.lock.acc} m)`;
+  const st = { loc };
+  const current = () => st.loc || (follow ? locate.locOf(locate.current()) : null);
+  const show = () => {
+    if (!q('#ref')) return;
+    const c = current();
+    q('#ref').textContent = c ? spacedRef(c.gridref) : follow ? 'Finding position…' : 'No grid ref';
+    q('#ref-note').textContent = c ? `${SOURCE[c.source] || c.source}${c.acc !== '' && c.acc != null ? ` · ±${c.acc} m` : ''} · ${c.precision} m square` : follow ? 'GPS · waiting for a fix' : 'Use On map or Type ref to give it one';
+    q('#locked-tag').hidden = st.loc?.source !== 'locked';
+    if (q('#lock')) {
+      const on = st.loc?.source === 'locked';
+      q('#lock').textContent = on ? 'Unlock' : 'Lock';
+      q('#lock').disabled = !on && !locate.current();
+    }
   };
-  const showFar = () => {
-    const n = far.warning();
-    q('#far-warn').hidden = !st.lock || n === null;
-    if (n !== null) q('#far-text').textContent = `You're ${n} m from the locked point`;
+  const set = async (next) => { st.loc = next; show(); await onSet?.(next); show(); };
+  if (q('#lock')) {
+    q('#lock').onclick = () => {
+      if (st.loc?.source === 'locked') { st.loc = null; show(); return; }
+      const f = locate.locOf(locate.current());
+      if (f) set({ ...f, source: 'locked' });
+    };
+  }
+  q('#on-map').onclick = () => placeOnMap(current(), set);
+  const closeType = () => { q('#type-box').hidden = true; q('#typed').value = ''; q('#typed-msg').textContent = ''; };
+  const typed = () => (q('#typed').value.trim() ? parseTyped(q('#typed').value) : null);
+  q('#type-ref').onclick = () => { q('#type-box').hidden = !q('#type-box').hidden; };
+  q('#cancel-typed').onclick = closeType;
+  q('#typed').oninput = () => {
+    const t = typed();
+    q('#typed-msg').innerHTML = !t ? '' : t.error ? `<span class="bad">${esc(t.error)}</span>` : `${t.precision} m square`;
   };
-  const refresh = () => { showPlace(); showFar(); onChange?.(); };
-
-  const unlock = async () => { st.lock = null; far.feed(null, null); refresh(); await gridlock.clearLock(visit.visit_uuid); };
-  q('#typed').oninput = () => onChange?.();
-  q('#use-gps').onclick = () => { st.fixed = null; st.fromRef = ''; refresh(); };
-  q('#lock').onclick = async () => {
-    const b = st.best;
-    if (!b?.gridref) return;
-    st.lock = { gridref: b.gridref, precision: b.precision, lat: b.lat, lon: b.lon, acc: b.acc, source: 'GPS' };
-    await gridlock.setLock(visit.visit_uuid, st.lock);
-    far.feed(st.fix, st.lock);
-    refresh();
+  q('#use-typed').onclick = () => {
+    const t = typed();
+    if (!t || t.error) { q('#typed-msg').innerHTML = `<span class="bad">${esc(t?.error || 'Type a grid ref.')}</span>`; return; }
+    closeType();
+    set({ gridref: t.gridref, precision: t.precision, source: 'typed', lat: t.lat, lon: t.lon, acc: '' });
   };
-  q('#unlock').onclick = unlock;
-  q('#unlock-far').onclick = unlock;
-
-  return {
-    st,
-    refresh,
-    start() {
-      gps.start((fix) => {
-        st.fix = fix;
-        st.best = bestFix.add(fix);
-        far.feed(fix, st.lock);
-        refresh();
-      }, (err) => { q('#fix-note').textContent = `GPS: ${err.message}`; }, (fix) => {
-        q('#fix-note').innerHTML = `<b class="bad">Location is set to Approximate (±${fix.acc} m).</b>
-      Grid refs are refused. Long-press the app icon → App info → Permissions → Location → turn on “Use precise location”.`;
-      });
-      const farWarn = q('#far-warn');
-      const farTimer = setInterval(() => { if (farWarn.isConnected) showFar(); else clearInterval(farTimer); }, 1000);
-    },
-    clearMsg() { q('#typed-msg').textContent = ''; },
-    // { loc } = { gridref, precision, source, lat, lon, acc }, or { error } (the typed-ref message is shown here)
-    resolve() {
-      q('#typed-msg').textContent = '';
-      const typed = q('#typed').value.trim();
-      let loc = null;
-      if (typed) {
-        const t = parseTyped(typed);
-        if (t.error) { q('#typed-msg').textContent = t.error; return { error: 'Fix the grid ref.' }; }
-        loc = { gridref: t.gridref, precision: t.precision, source: 'typed', lat: t.lat, lon: t.lon, acc: '' };
-      } else if (st.fixed) {
-        loc = st.fixed;
-      } else if (useLock && st.lock) {
-        loc = st.lock;
-      } else if (st.best?.gridref) {
-        loc = { gridref: st.best.gridref, precision: st.best.precision, source: 'GPS', lat: st.best.lat, lon: st.best.lon, acc: st.best.acc };
-      }
-      return loc ? { loc } : { error: 'No grid ref yet: wait for the GPS, or type one.' };
-    },
-  };
+  show();
+  if (!follow) return { st, current, show };
+  locate.watch(show, (err) => { if (q('#ref-note')) q('#ref-note').textContent = `GPS: ${err.message}`; }, (fix) => {
+    if (q('#ref-note')) q('#ref-note').innerHTML = `<b class="bad">Location is set to Approximate (±${fix.acc} m). Grid refs are refused. Turn on “Use precise location”.</b>`;
+  });
+  return { st, current, show };
 }

@@ -1,80 +1,82 @@
-// Visits screen: the list of visits, and one visit's page (header, its records, End / Export / Delete).
-import { db, getKV } from './db.js';
+// Visits (home): the open visit, + New visit, recent visits, and the offer to clear old test data.
+import { db, getKV, setKV } from './db.js';
 import * as nav from './nav.js';
 import * as store from './store.js';
-import { renderSampling } from './visit_sampling.js';
-import { esc, fmtDate } from './util.js';
+import * as E from './entries.js';
+import { header } from './ui.js';
+import { esc, fmtDate, plural, todayISO } from './util.js';
 
-const photoWord = (n) => `${n} photo${n === 1 ? '' : 's'}`;
-const recordWord = (n) => `${n} record${n === 1 ? '' : 's'}`;
-// ", 2 points, 4 samples, 1 trap, 1 emptying" – only what the visit has
-const extraWords = (c) => [[c.points, 'point'], [c.samples, 'sample'], [c.traps, 'trap'], [c.emptyings, 'emptying']]
-  .filter(([n]) => n).map(([n, w]) => `, ${n} ${w}${n === 1 ? '' : 's'}`).join('');
+const title = (v) => v.site_name || 'No site name yet';
+const jobText = (v) => v.job_name || (v.mode === 'Personal' ? 'Personal' : '');
+const countsText = (c) => [plural(c.records, 'record'), c.samples && plural(c.samples, 'sample'), c.traps && plural(c.traps, 'trap'),
+  c.emptyings && plural(c.emptyings, 'emptying')].filter(Boolean).join(' · ');
+
+export const oldSummary = (t) => [plural(t.visits, 'visit'), plural(t.records, 'record'), plural(t.points, 'sample point'), plural(t.samples, 'sample'),
+  plural(t.traps, 'trap'), plural(t.emptyings, 'emptying'), plural(t.photos, 'photo'), plural(t.results, 'phone-check result')].join(', ');
+
+export async function confirmClearOld() {
+  const t = await store.oldData();
+  if (!window.confirm(`Clear test data?\n\nRemoves ${oldSummary(t)} from this phone. Packs and settings are kept.`)) return false;
+  await store.clearTestData();
+  return true;
+}
 
 export async function renderVisits(el) {
   const visits = await db.visits.orderBy('created_at').reverse().toArray();
   const open = await store.openVisit();
-  const rows = [];
-  for (const v of visits) {
-    const c = await store.visitCounts(v.visit_uuid);
-    const done = await store.visitExported(v);
-    rows.push(`<button class="item" data-visit="${esc(v.visit_uuid)}">
-      <b>${esc(v.visit_ref)}</b> ${fmtDate(v.date)} · ${esc(v.site_name || v.job_name || 'no site')}
-      <small>${recordWord(c.records)}, ${photoWord(c.photos)}${extraWords(c)} · <span class="${done ? 'ok' : 'warn'}">${done ? 'exported' : 'not exported'}</span>
-      ${v.visit_uuid === open?.visit_uuid ? ' · <b>open</b>' : ''}</small></button>`);
-  }
-  el.innerHTML = `
-    <h2>Visits</h2>
-    <p><button class="primary" id="new-visit">New visit</button>
-       ${open ? `<button id="carry-on">Carry on (${esc(open.visit_ref)})</button>` : ''}</p>
-    ${rows.join('') || '<p class="note">No visits yet. Tap New visit to start recording.</p>'}`;
-  el.querySelector('#new-visit').onclick = () => nav.go('visitform');
-  el.querySelector('#carry-on')?.addEventListener('click', () => nav.go('visit', { uuid: open.visit_uuid }));
-  el.querySelectorAll('[data-visit]').forEach((b) => { b.onclick = () => nav.go('visit', { uuid: b.dataset.visit }); });
-}
+  const done = new Map();
+  for (const v of visits) done.set(v.visit_uuid, await store.visitExported(v));
+  const waiting = [...done.values()].filter((d) => !d).length;
+  const old = (await getKV('old_data')) ? await store.oldData() : null;
 
-export async function renderVisit(el, { uuid }) {
-  const v = await db.visits.get(uuid);
-  if (!v) return nav.go('visits');
-  const recs = (await db.records.where('visit_uuid').equals(uuid).toArray()).sort((a, b) => b.created_at.localeCompare(a.created_at) || b.record_ref.localeCompare(a.record_ref));
-  const counts = await store.visitCounts(uuid);
-  const open = (await getKV('open_visit')) === uuid;
-  const lines = await Promise.all(recs.map(async (r) => {
-    const n = await db.photos.where('owner_uuid').equals(r.record_uuid).count();
-    return `<button class="item" data-rec="${esc(r.record_uuid)}"><b>${esc(r.record_ref)}</b>
-      ${r.unidentified ? '<i>unidentified</i>' : `<i>${esc(r.species_name)}</i>`}
-      <small>${r.quantity ? `No. ${esc(r.quantity)}` : 'present'}${r.sex ? ` · ${esc(r.sex)}` : ''}${r.stage ? ` · ${esc(r.stage)}` : ''}
-      · ${esc(r.grid_ref)}${n ? ` · ${photoWord(n)}` : ''}</small></button>`;
-  }));
+  let openCard = '';
+  if (open) {
+    const c = await store.visitCounts(open.visit_uuid);
+    const today = todayISO();
+    const recs = c.records, emptied = c.emptyings;
+    const out = (await E.trapsOut(open)).length;
+    openCard = `<div class="card open-card">
+      <div class="caps green">Open visit</div>
+      <div class="big">${esc(title(open))} · ${esc(jobText(open))}</div>
+      <div>${open.date === today ? 'Today' : fmtDate(open.date)}: ${plural(recs, 'record')} · ${plural(c.samples, 'sample')} · ${plural(c.traps, 'trap')} set · ${plural(emptied, 'trap')} emptied</div>
+      <div class="amber"><b>${plural(out, 'trap')} still out on this job · ${waiting} export waiting</b></div>
+      <button type="button" class="primary wide" id="carry-on">Carry on</button></div>`;
+  }
+  const rows = [];
+  for (const v of visits.filter((x) => x.visit_uuid !== open?.visit_uuid)) {
+    const c = await store.visitCounts(v.visit_uuid);
+    rows.push(`<button type="button" class="vrow" data-visit="${esc(v.visit_uuid)}"><span><b>${fmtDate(v.date)} · ${esc(title(v))}</b>
+      <small data-ref="${esc(v.visit_ref)}">${countsText(c)} · ${esc(jobText(v))}</small></span>
+      <span class="state ${done.get(v.visit_uuid) ? 'green' : 'amber'}">${done.get(v.visit_uuid) ? 'Exported ✓' : 'Not exported'}</span></button>`);
+  }
+
   el.innerHTML = `
-    <p><button id="back">‹ Visits</button></p>
-    <h2>${esc(v.visit_ref)} · ${esc(v.site_name || v.job_name || 'no site')}</h2>
-    <div class="card">
-      ${fmtDate(v.date)} · ${esc(v.mode)}${v.job_name ? ` · ${esc(v.job_name)}` : ''}${v.client ? ` · ${esc(v.client)}` : ''}<br>
-      Start ${esc(v.start_time || '–')} · End ${esc(v.end_time || (open ? 'still open' : '–'))}<br>
-      Recorder: ${esc(v.recorder || '–')}${v.site_gridref ? ` · Site ${esc(v.site_gridref)}` : ''}
-      ${v.embargo_until ? `<br>Embargo until ${fmtDate(v.embargo_until)}` : ''}
-      ${v.notes ? `<br><span class="note">${esc(v.notes)}</span>` : ''}
-      <p><button id="edit-visit">Edit</button></p>
-    </div>
-    <p><button class="primary" id="add-rec">Add record</button>
-       ${v.end_time ? '' : '<button id="end-visit">End visit</button>'}
-       <button id="export-visit">Export</button>
-       <button class="danger" id="del-visit">Delete visit</button></p>
-    <h3>${recordWord(counts.records)}, ${photoWord(counts.photos)}</h3>
-    ${lines.join('') || '<p class="note">No records yet.</p>'}
-    <div id="sampling"></div>`;
-  el.querySelector('#back').onclick = () => nav.go('visits');
-  el.querySelector('#edit-visit').onclick = () => nav.go('visitform', { uuid });
-  el.querySelector('#add-rec').onclick = async () => { await store.setOpenVisit(uuid); nav.go('record', { visit_uuid: uuid }); };
-  el.querySelector('#end-visit')?.addEventListener('click', async () => { await store.endVisit(uuid); renderVisit(el, { uuid }); });
-  el.querySelector('#export-visit').onclick = () => nav.go('export', { visit: uuid });
-  el.querySelector('#del-visit').onclick = async () => {
-    const note = v.exported_at != null ? ' It was exported before, so the deletion will be listed in the next export.' : '';
-    if (!confirm(`Delete visit ${v.visit_ref} with ${recordWord(counts.records)}${extraWords(counts)} and ${photoWord(counts.photos)}?${note}`)) return;
-    await store.deleteVisit(uuid);
-    nav.go('visits');
+    ${header({ title: 'Visits', right: `<span class="headsub">${esc(await getKV('device', 'W'))} · ${navigator.onLine ? 'online' : 'offline'}</span>` })}
+    <div class="body">
+      ${old ? `<div class="card warnbox" id="old-box"><b>Test data from before Excursio is on this phone.</b>
+        <div>${oldSummary(old)}.</div>
+        <div class="btnrow"><button type="button" class="danger" id="clear-old">Clear test data</button><button type="button" class="cancel" id="keep-old">Keep for now</button></div></div>` : ''}
+      ${openCard}
+      ${rows.length ? `<div class="caps">Recent visits</div><div class="list">${rows.join('')}</div>
+        <p class="hint">Tap a visit to reopen it (to add, correct or re-export). Exported visits stay here until cleared in Export.</p>` : ''}
+      ${!visits.length ? `<div class="card empty"><b>No visits yet</b><div class="note">Start a visit to record species, sample points and traps. Everything works with no signal.</div></div>` : ''}
+      <button type="button" class="primary wide" id="new-visit">+ New visit</button>
+      <div id="ask-new" class="card warnbox" hidden></div>
+      <p class="note">First time? Open your phone pack and map pack in More → Packs.</p>
+    </div>`;
+  const $ = (s) => el.querySelector(s);
+  $('#carry-on')?.addEventListener('click', () => nav.go('visit', { uuid: open.visit_uuid }));
+  el.querySelectorAll('[data-visit]').forEach((b) => { b.onclick = () => nav.go('visit', { uuid: b.dataset.visit }); });
+  $('#new-visit').onclick = () => {
+    if (!open) return nav.go('newvisit');
+    const box = $('#ask-new');
+    box.hidden = false;
+    box.innerHTML = `<div><b>${esc(title(open))} is still open.</b> End it first (end time and weather), then start the new visit. Only one visit is open at a time.</div>
+      <div class="btnrow"><button type="button" class="primary" id="end-it">End it</button><button type="button" class="cancel" id="cancel-new">Cancel</button></div>`;
+    box.querySelector('#end-it').onclick = () => nav.go('visit', { uuid: open.visit_uuid, end: true });
+    box.querySelector('#cancel-new').onclick = () => { box.hidden = true; };
+    return box.scrollIntoView({ block: 'nearest' });
   };
-  el.querySelectorAll('[data-rec]').forEach((b) => { b.onclick = () => nav.go('record', { record_uuid: b.dataset.rec }); });
-  await renderSampling(el.querySelector('#sampling'), v);
+  $('#clear-old')?.addEventListener('click', async () => { if (await confirmClearOld()) renderVisits(el); });
+  $('#keep-old')?.addEventListener('click', async () => { await setKV('old_data', false); renderVisits(el); });
 }

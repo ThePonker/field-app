@@ -5,6 +5,7 @@
 //  - "clear" removes things from the phone only, with no deletions rows.
 import { db, getKV, setKV, nextRef, uuid, listMapPacks } from './db.js';
 import { localStamp, todayISO, hhmm, safeName } from './util.js';
+import { noteCleared, noteTrap } from './trips.js';
 import { touch, isChanged, tomb, removePhoto } from './track.js';
 import * as entries from './entries.js';
 
@@ -17,33 +18,52 @@ export async function openVisit() {
 }
 export const setOpenVisit = (id) => setKV('open_visit', id);
 
-const VISIT_FIELDS = ['mode', 'job_name', 'project_name', 'client', 'embargo_until', 'site_name', 'site_gridref', 'date', 'recorder', 'notes'];
+const VISIT_FIELDS = ['mode', 'job_id', 'job_name', 'project_name', 'client', 'embargo_until', 'unlisted', 'site_name', 'site_gridref', 'date',
+  'start_time', 'recorder', 'notes', 'job_visit_number', 'weather_temp_start', 'weather_wind_start', 'weather_cloud_start', 'weather_temp_end',
+  'weather_wind_end', 'weather_cloud_end', 'weather_notes'];
+
+// The locks (grid ref and the chips) never carry into a new visit
+const clearLocks = () => db.kv.filter((r) => /^(gridlock|fieldlocks)_/.test(r.key)).delete();
 
 export async function createVisit(f) {
+  await clearLocks();
   const v = { visit_uuid: uuid(), visit_ref: await nextRef('visit'), device: await getKV('device', 'W'),
-    start_time: hhmm(), end_time: '', created_at: localStamp(), exported_at: null };
+    end_time: '', created_at: localStamp(), exported_at: null };
   for (const k of VISIT_FIELDS) v[k] = f[k] ?? '';
   v.date ||= todayISO();
+  v.start_time ||= hhmm();
+  v.job_visit_number ||= 1;
   await db.visits.put(touch(v));
   await setOpenVisit(v.visit_uuid);
-  if (v.recorder) await setKV('last_recorder', v.recorder);
   return v;
 }
 
+// Changes only the fields given. The recorder follows on to the records that had the old one.
 export async function updateVisit(id, f) {
   const v = await db.visits.get(id);
-  for (const k of VISIT_FIELDS) v[k] = f[k] ?? '';
+  const before = v.recorder;
+  for (const k of [...VISIT_FIELDS, 'end_time']) if (f[k] !== undefined) v[k] = f[k];
   await db.visits.put(touch(v));
+  if (f.recorder !== undefined && f.recorder !== before) {
+    for (const r of await db.records.where('visit_uuid').equals(id).toArray()) {
+      if (r.recorder !== before) continue;
+      r.recorder = f.recorder;
+      if (r.determiner === before) r.determiner = f.recorder;
+      await db.records.put(touch(r));
+    }
+  }
+  for (const t of await entries.trapsSetIn(id)) await noteTrap(v, t);
   return v;
 }
 
-export async function endVisit(id) {
-  const v = await db.visits.get(id);
-  v.end_time = hhmm();
-  await db.visits.put(touch(v));
+export async function endVisit(id, f = {}) {
+  await updateVisit(id, { ...f, end_time: f.end_time || hhmm() });
   if ((await getKV('open_visit')) === id) await setOpenVisit(null);
-  await db.kv.bulkDelete([`gridlock_${id}`, `fieldlocks_${id}`]);    // the locks end with the visit
+  await db.kv.bulkDelete([`gridlock_${id}`, `fieldlocks_${id}`]);
 }
+
+// Records may only join a visit on its own day (a later day never joins an earlier visit)
+export const takesRecords = (v) => v.date === todayISO() || String(v.created_at).slice(0, 10) === todayISO();
 
 // Everything stored under a visit: records, entries (points, traps, emptyings) and a point's rows (samples)
 async function visitItems(id) {
@@ -81,8 +101,6 @@ export async function saveRecord(rec) {
   if (!rec.created_at) rec.created_at = localStamp();
   if (rec.exported_at === undefined) rec.exported_at = null;
   await db.records.put(touch(rec));
-  if (rec.stage) await setKV('last_stage', rec.stage);
-  if (rec.method) await setKV('last_method', rec.method);
   return rec;
 }
 
@@ -99,7 +117,7 @@ async function findOwner(id) {
   const rec = await db.records.get(id);
   if (rec) return { o: rec, type: 'record', table: db.records, name: rec.record_ref, visit_uuid: rec.visit_uuid, lat: rec.lat, lon: rec.lon };
   const ent = await db.entries.get(id);
-  if (ent) return { o: ent, type: 'form_entry', table: db.entries, name: entries.labelOf(ent), visit_uuid: ent.visit_uuid, lat: ent.lat, lon: ent.lon };
+  if (ent) return { o: ent, type: 'form_entry', table: db.entries, name: ent.entry_ref, visit_uuid: ent.visit_uuid, lat: ent.lat, lon: ent.lon };
   const row = await db.rows.get(id);
   if (!row) return null;
   const parent = await db.entries.get(row.parent_uuid);
@@ -113,8 +131,10 @@ export async function addPhoto(ownerUuid, photo) {
     const v = await db.visits.get(f.visit_uuid);
     const n = (f.o.photo_seq || 0) + 1;
     f.o.photo_seq = n;
-    const p = { ...photo, uuid: uuid(), owner_uuid: ownerUuid, owner_type: f.type, seq: n, taken_at: localStamp(), lat: f.lat, lon: f.lon, exported_at: null,
-      file_name: `${v?.date || todayISO()}_${safeName(v?.site_name)}_${f.type === 'record' ? f.name : safeName(f.name)}_${n}.jpg` };
+    // a gallery picture keeps its own time and position (from the picture); a camera photo takes the item's
+    const p = { ...photo, uuid: uuid(), owner_uuid: ownerUuid, owner_type: f.type, seq: n, exported_at: null,
+      taken_at: photo.taken_at || localStamp(), lat: photo.gallery ? photo.lat ?? '' : f.lat, lon: photo.gallery ? photo.lon ?? '' : f.lon,
+      file_name: `${v?.date || todayISO()}_${safeName(v?.site_name)}_${f.name}_${n}.jpg` };
     await db.photos.put(p);
     await f.table.put(touch(f.o));
     return p;
@@ -151,6 +171,10 @@ export function deleteRecord(recUuid) {
   });
 }
 
+export async function deleteRecords(visitUuid) {
+  for (const r of await db.records.where('visit_uuid').equals(visitUuid).toArray()) await deleteRecord(r.record_uuid);
+}
+
 export function deleteVisit(id) {
   return db.transaction('rw', [db.visits, db.records, db.entries, db.rows, db.photos, db.deletions, db.kv], async () => {
     const v = await db.visits.get(id);
@@ -166,9 +190,8 @@ export function deleteVisit(id) {
 }
 
 // ---------------------------------------------------------------- clearing from the phone (no deletions rows)
-async function wipeVisits(ids, withResults = false) {
-  await entries.noteClearedTraps(ids);
-  await db.transaction('rw', [db.visits, db.records, db.entries, db.rows, db.photos, db.deletions, db.results, db.kv], async () => {
+async function wipeVisits(ids) {
+  await db.transaction('rw', [db.visits, db.records, db.entries, db.rows, db.photos, db.kv], async () => {
     for (const id of ids) {
       const { recs, ents, rows } = await visitItems(id);
       for (const o of [...recs.map((r) => r.record_uuid), ...ents.map((e) => e.entry_uuid), ...rows.map((r) => r.row_uuid)]) {
@@ -178,9 +201,9 @@ async function wipeVisits(ids, withResults = false) {
       await db.entries.bulkDelete(ents.map((e) => e.entry_uuid));
       await db.records.where('visit_uuid').equals(id).delete();
       await db.visits.delete(id);
+      await db.kv.bulkDelete([`gridlock_${id}`, `fieldlocks_${id}`]);
       if ((await db.kv.get('open_visit'))?.value === id) await db.kv.put({ key: 'open_visit', value: null });
     }
-    if (withResults) await db.results.clear();
   });
 }
 
@@ -198,18 +221,29 @@ export async function clearableVisits() {
 }
 
 export async function clearExported(ids) {
+  await noteCleared(ids);
   await wipeVisits(ids);
   await db.deletions.filter((d) => d.exported_at != null).delete();   // exported deletions need no keeping
 }
 
-export async function testVisit() {
-  return (await db.visits.filter((v) => v.visit_ref === 'TEST').first()) || null;
+// ---------------------------------------------------------------- old test data (recorded on 0.2 / 0.3)
+export async function oldData() {
+  const visits = await db.visits.filter((v) => v.old || v.visit_ref === 'TEST').toArray();
+  const t = { visits: visits.length, records: 0, points: 0, samples: 0, traps: 0, emptyings: 0, photos: 0, ids: visits.map((v) => v.visit_uuid) };
+  for (const v of visits) {
+    const c = await visitCounts(v.visit_uuid);
+    for (const k of ['records', 'points', 'samples', 'traps', 'emptyings', 'photos']) t[k] += c[k];
+  }
+  t.results = await db.results.count();
+  t.deletions = await db.deletions.filter((d) => d.old).count();
+  return t;
 }
 
 export async function clearTestData() {
-  const v = await testVisit();
-  await wipeVisits(v ? [v.visit_uuid] : [], true);
-  await setKV('test_visit', null);
+  await wipeVisits((await oldData()).ids);
+  await db.deletions.filter((d) => d.old).delete();
+  await db.results.clear();
+  await db.kv.bulkDelete(['test_visit', 'old_data', 'trap_max', 'usual_methods', 'last_stage', 'last_method', 'last_recorder', 'wait_for_8', 'show_site', 'clear_offer']);
 }
 
 // ---------------------------------------------------------------- what is waiting to be exported

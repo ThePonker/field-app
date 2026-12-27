@@ -34,3 +34,21 @@ export function safeName(s, max = 30) {
 export const datalist = (id, values) => `<datalist id="${id}">${[...new Set(values.filter(Boolean))].map((v) => `<option value="${esc(v)}">`).join('')}</datalist>`;
 export const options = (values, selected = '', blank = null) => (blank !== null ? `<option value="">${esc(blank)}</option>` : '')
   + values.map((v) => `<option${v === selected ? ' selected' : ''}>${esc(v)}</option>`).join('');
+
+export const lc = (s) => String(s ?? '').trim().toLowerCase();
+export const plural = (n, w, many = `${w}s`) => `${n} ${n === 1 ? w : many}`;
+// Screen grid refs have a space between the letters, eastings and northings; stored and exported ones don't.
+export function spacedRef(ref) {
+  const m = /^([A-Z]{2})(\d+)$/.exec(ref || '');
+  return m ? `${m[1]} ${m[2].slice(0, m[2].length / 2)} ${m[2].slice(m[2].length / 2)}` : ref || '';
+}
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const shortDate = (iso) => `${+String(iso).slice(8, 10)} ${MONTHS[+String(iso).slice(5, 7) - 1] || ''}`;
+// "19\u201320 Oct", "2 Sep", "30 Sep \u2013 1 Oct" (first and last of the dates)
+export function dateSpan(dates) {
+  const d = [...new Set(dates.filter(Boolean))].sort();
+  if (!d.length) return '';
+  const a = d[0], b = d[d.length - 1];
+  if (a === b) return shortDate(a);
+  return a.slice(0, 7) === b.slice(0, 7) ? `${+a.slice(8, 10)}\u2013${shortDate(b)}` : `${shortDate(a)} \u2013 ${shortDate(b)}`;
+}

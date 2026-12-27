@@ -1,6 +1,6 @@
 // The built-in forms (file format doc 85, section 3b): columns, order and form definitions.
 // [name, type, label, choices list name]
-const SRC = ['GPS', 'site', 'typed', 'map'];
+const SRC = ['GPS', 'locked', 'site', 'typed', 'map'];
 const FORMS = {
   sample_point: {
     title: 'Sample point',
@@ -12,15 +12,15 @@ const FORMS = {
   },
   trap: {
     title: 'Trap',
-    own: [['trap_type', 'select_one', 'Trap type', 'trap_type'], ['trap_short', 'text', 'Short trap name'], ['trap_number', 'integer', 'Trap number'], ['trap_label', 'text', 'Trap label'],
-      ['sub_location', 'text', 'Sub-location'], ['gridref_source', 'select_one', 'Grid ref source', 'gridref_source'], ['set_date', 'date', 'Set date'],
-      ['photo', 'photo', 'Photos'], ['notes', 'text', 'Notes']],
+    own: [['trap_type', 'select_one', 'Trap type', 'trap_type'], ['trap_short', 'text', 'Short trap name'], ['trap_number', 'integer', 'Trap number'], ['trap_name', 'text', 'Trap name'],
+      ['trap_label', 'text', 'Trap label'], ['cups', 'integer', 'Cups'], ['sub_location', 'text', 'Sub-location'], ['gridref_source', 'select_one', 'Grid ref source', 'gridref_source'],
+      ['set_date', 'date', 'Set date'], ['photo', 'photo', 'Photos'], ['notes', 'text', 'Notes']],
   },
   trap_emptying: {
     title: 'Trap emptying',
     own: [['trap_uuid', 'text', 'Trap'], ['trap_label', 'text', 'Trap label'], ['trap_type', 'select_one', 'Trap type', 'trap_type'], ['sub_location', 'text', 'Sub-location'],
-      ['set_date', 'date', 'Set date'], ['period_start', 'date', 'Period start'], ['condition', 'select_multiple', 'Condition', 'condition'], ['taken_up', 'tick', 'Taken up'],
-      ['label', 'text', 'Label'], ['photo', 'photo', 'Photos'], ['notes', 'text', 'Notes']],
+      ['set_date', 'date', 'Set date'], ['period_start', 'date', 'Period start'], ['condition', 'select_multiple', 'Condition', 'condition'], ['cups_recovered', 'integer', 'Cups recovered'],
+      ['taken_up', 'tick', 'Taken up'], ['label', 'text', 'Label'], ['photo', 'photo', 'Photos'], ['notes', 'text', 'Notes']],
   },
 };
 export const FORM_IDS = Object.keys(FORMS);

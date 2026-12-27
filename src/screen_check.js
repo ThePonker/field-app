@@ -1,6 +1,7 @@
 // Phone check (the stage-1 status list) under More.
 import { db, getKV, recordResult, opfsDir } from './db.js';
 import * as gps from './gps.js';
+import { header } from './ui.js';
 import { esc } from './util.js';
 
 const mark = (ok) => (ok === true ? '<span class="mark ok">✓</span>' : ok === false ? '<span class="mark bad">✗</span>' : '<span class="mark warn">?</span>');
@@ -18,8 +19,8 @@ export async function renderCheck(el, back) {
   const usedMB = est ? (est.usage / 1e6).toFixed(1) : '?';
   const quotaGB = est ? (est.quota / 1e9).toFixed(1) : '?';
   el.innerHTML = `
-    <p><button id="back">‹ More</button></p>
-    <h2>Phone check</h2>
+    ${header({ title: 'Phone check', back: 'More' })}
+    <div class="body">
     <ul class="checks">
       <li>${mark(installed)}<div>Installed as an app${installed ? '' : ' – <b>Chrome menu ⋮ → Add to Home screen → Install</b>, then open it from the icon'}</div></li>
       <li>${mark(persisted)}<div>Storage kept permanently${persisted ? '' : ' – <button id="ask-persist">Ask again</button>'}</div></li>
@@ -32,7 +33,7 @@ export async function renderCheck(el, back) {
     </ul>
     <h3>Results so far</h3>
     <table class="results">${results.map((r) => `<tr><td>${mark(r.ok)}</td><td>${esc(r.test)}<br><span class="note">${esc(r.detail)}</span></td></tr>`).join('') || '<tr><td class="note">None yet</td></tr>'}</table>
-    <p><button id="clear-results">Clear results</button></p>`;
+    <p><button id="clear-results">Clear results</button></p></div>`;
   el.querySelector('#back').onclick = back;
   el.querySelector('#ask-persist')?.addEventListener('click', async () => {
     const ok = await navigator.storage.persist();

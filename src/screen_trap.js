@@ -1,136 +1,167 @@
-// Traps: set a trap (new / edit) and empty a trap (new / edit). A new emptying shows its pot label large afterwards.
+// Set trap (and edit one). Automatic names only; numbered per job + sub-location + type.
 import { db } from './db.js';
 import * as nav from './nav.js';
 import * as store from './store.js';
 import * as E from './entries.js';
+import * as P from './pack.js';
 import * as S from './sampling.js';
-import { methodList } from './lists.js';
-import { placeHtml, initPlace } from './placepicker.js';
-import { photosHtml, wirePhotos } from './photoblock.js';
-import { renderLabelView } from './labelview.js';
-import { esc, fmtDate, options } from './util.js';
+import { nextTrapNumber } from './trips.js';
+import { openCamera } from './camera.js';
+import { whereHtml, initWhere } from './placepicker.js';
+import { thumbsHtml, wireThumbs } from './photoblock.js';
+import { header, datalist } from './ui.js';
+import { esc, fmtDate, plural, spacedRef, lc } from './util.js';
 
-const word = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-
-// params: { trap_uuid } to edit; { visit_uuid } for a new trap
+// params: { visit_uuid, type?, sub? } for a new trap; { trap_uuid, fresh? } for one already saved
 export async function renderTrapForm(el, params = {}) {
   let trap = params.trap_uuid ? await db.entries.get(params.trap_uuid) : null;
   const visit = await db.visits.get(trap ? trap.visit_uuid : params.visit_uuid);
   if (!visit) return nav.go('visits');
-  const types = (await methodList()).filter(S.isTrapMethod);
+  const L = await P.lists();
+  const types = P.trapButtons(L);
+  const subs = await P.subLocations(visit);
   const photos = trap ? await store.recordPhotos(trap.entry_uuid) : [];
+  const onJob = (await E.trapsOut(visit)).length;
+  const st = { type: trap?.trap_type || params.type || null, sub: trap?.sub_location ?? params.sub ?? '' };
+
   el.innerHTML = `
-    <p><button id="back">‹ ${esc(visit.visit_ref)}</button></p>
-    <h2>${trap ? `Edit ${esc(trap.trap_label)}` : 'Set trap'} <span class="note">${esc(visit.site_name)}</span></h2>
-    <label for="type">Trap type</label>
-    <select id="type" ${trap ? 'disabled' : ''}>${options(types, trap?.trap_type || types[0])}</select>
-    <div class="biglabel small" id="trap-label">${esc(trap?.trap_label || '')}</div>
-    <p class="note">Set ${fmtDate(trap?.set_date || visit.date)}</p>
-    <h3>Where</h3>
-    ${placeHtml()}
-    <label for="subloc">Sub-location</label>
-    <input type="text" id="subloc" autocomplete="off" value="${esc(trap?.sub_location || '')}">
-    ${photosHtml(photos)}
-    <label for="notes">Notes</label>
-    <textarea id="notes" rows="3">${esc(trap?.notes || '')}</textarea>
-    <p class="bad" id="msg">${types.length ? '' : 'No trap methods in the phone pack: open the pack first (More → Packs).'}</p>
-    <p><button class="primary" id="save" ${types.length ? '' : 'disabled'}>Save</button></p>
-    ${trap ? '<p><button class="danger" id="del-trap">Delete trap</button></p>' : ''}
-    <div class="log" id="item-log">${esc(params.note || '')}</div>`;
+    ${header({ title: trap && !params.fresh ? `Edit ${S.tagText(trap.sub_location, trap.trap_label)}` : 'Set trap', back: 'Visit', tone: 'brown',
+      right: `<button type="button" class="headlink" id="on-job">On this job (${onJob}) ›</button>` })}
+    <div class="body">
+      <div id="done-view" class="card label-card" hidden></div>
+      <div id="form-view">
+        ${whereHtml()}
+        <label for="subloc">Sub-location</label><input type="text" id="subloc" list="subs" autocomplete="off" placeholder="Pick or type new" value="${esc(st.sub)}">
+        ${datalist('subs', subs)}
+        <div class="hint">Pick one of this job's sub-locations, or type a new one (a new name asks you to confirm it).</div>
+        <button type="button" class="trap" id="trap-photo">Trap photo</button>
+        ${thumbsHtml(photos)}
+        <div class="caps">Trap type</div>
+        <div class="methods" id="types"></div>
+        ${types.length ? '' : '<p class="bad">No trap methods: open the phone pack first (More → Packs).</p>'}
+        <div id="will-be" class="card" hidden><div class="note">This trap will be</div><div class="ref" id="trap-tag"></div><div class="note" id="trap-count"></div></div>
+        <div id="cups-box" hidden><label for="cups" id="cups-label">Cups at this station</label><input type="number" id="cups" min="1" step="1" inputmode="numeric" placeholder="type" value="${esc(trap?.cups ?? '')}"></div>
+        <label for="set-date">Set date</label><input type="date" id="set-date" value="${esc(trap?.set_date || visit.date)}">
+        <label for="notes">Notes</label><input type="text" id="notes" value="${esc(trap?.notes || '')}">
+        <p class="bad" id="msg"></p>
+        <div class="log" id="item-log" ${params.note ? '' : 'hidden'}>${esc(params.note || '')}</div>
+        <button type="button" class="primary wide trapfill" id="set">${trap && !params.fresh ? 'Save' : 'Set trap'}</button>
+        ${trap ? '<button type="button" class="danger" id="del-trap">Delete trap</button><div id="del-box" class="card warnbox" hidden></div>' : ''}
+      </div>
+    </div>`;
   const $ = (s) => el.querySelector(s);
   $('#back').onclick = () => nav.go('visit', { uuid: visit.visit_uuid });
-  const showLabel = async () => {
-    if (trap || !types.length) return;
-    const t = $('#type').value;
-    $('#trap-label').textContent = S.trapLabel(t, await E.nextTrapNumber(visit, t));
+  $('#on-job').onclick = () => nav.go('visit', { uuid: visit.visit_uuid, at: 'traps' });
+  const where = initWhere(el, { loc: trap ? E.placeOf(trap) : null });
+  wireThumbs(el, photos, () => nav.go('trapform', { trap_uuid: trap.entry_uuid, fresh: params.fresh }));
+
+  // the number this trap has, or would get, in the chosen sub-location
+  const numberFor = async (type) => {
+    if (trap && type === trap.trap_type && lc(st.sub) === lc(trap.sub_location)) return trap.trap_number;
+    if (trap && type === trap.trap_type) {
+      const taken = (await E.trapsOut(visit)).some((t) => t.entry_uuid !== trap.entry_uuid && t.trap_type === type && lc(t.sub_location) === lc(st.sub) && t.trap_number === trap.trap_number);
+      if (!taken) return trap.trap_number;
+    }
+    return nextTrapNumber(visit, type, st.sub);
   };
-  $('#type').onchange = showLabel;
-  showLabel();
-  const place = await initPlace(el, { visit, fixed: trap ? E.placeOf(trap) : null, useLock: !trap });
-  place.refresh();
-  place.start();
+  async function paint() {
+    const next = new Map();
+    for (const m of types) next.set(m, await numberFor(m));
+    if (!$('#types')) return;
+    $('#types').innerHTML = types.map((m) => `<button type="button" class="method trap ${st.type === m ? 'on' : ''}" data-type="${esc(m)}" ${trap && trap.trap_type !== m ? 'disabled' : ''}>
+      <b>${esc(S.shortName(m))}</b><small>next ${esc(S.trapLabel(m, next.get(m)))}</small></button>`).join('');
+    el.querySelectorAll('[data-type]').forEach((b) => { b.onclick = () => { st.type = b.dataset.type; $('#msg').textContent = ''; paint(); }; });
+    $('#will-be').hidden = !st.type;
+    $('#cups-box').hidden = !st.type || !S.hasCups(st.type);
+    if (!st.type) return;
+    const n = next.get(st.type) ?? (await numberFor(st.type));
+    $('#trap-tag').textContent = S.tagText(st.sub, S.trapLabel(st.type, n));
+    $('#trap-count').textContent = `${n - 1} ${lc(S.shortName(st.type))} ${st.sub ? `in ${st.sub}` : 'on this job (no sub-location)'} before this one`;
+    if (S.hasCups(st.type)) $('#cups-label').textContent = `${S.cupsWord(st.type)} at this station`;
+  }
+  $('#subloc').onchange = async () => {
+    const s = await P.confirmSub(visit, $('#subloc').value);
+    if (s !== null) st.sub = s;
+    $('#subloc').value = st.sub;
+    await paint();
+  };
 
   async function persist() {
-    const res = place.resolve();
-    if (res.error) { $('#msg').textContent = res.error; return null; }
-    let t = trap;
-    if (!t) {
-      const type = $('#type').value, n = await E.nextTrapNumber(visit, type);
-      t = { ...(await E.entryBase(visit, E.TRAP)), trap_type: type, trap_short: S.shortName(type), trap_number: n, trap_label: S.trapLabel(type, n),
-        set_date: visit.date, last_emptied: '', closed: false };
-    }
-    E.applyLoc(t, res.loc);
-    Object.assign(t, { sub_location: $('#subloc').value.trim(), notes: $('#notes').value.trim() });
-    await E.saveEntry(t);
+    const fail = (t) => { $('#msg').textContent = t; return null; };
+    if (!st.type) return fail('Pick a trap type first.');
+    const loc = where.current();
+    if (!loc) return fail('No position yet: lock the GPS, use the map or type a ref.');
+    const cups = S.hasCups(st.type) ? $('#cups').value.trim() : '';
+    if (cups && !(/^\d+$/.test(cups) && +cups >= 1)) return fail('Cups must be 1 or more.');
+    const n = await numberFor(st.type);
+    const t = trap ? { ...trap } : { ...(await E.entryBase(visit, E.TRAP)), trap_type: st.type, trap_short: S.shortName(st.type), trap_name: '', last_emptied: '', closed: false };
+    E.applyLoc(t, loc);
+    Object.assign(t, { trap_number: n, trap_label: S.trapLabel(st.type, n), cups: cups ? +cups : '', sub_location: st.sub,
+      set_date: $('#set-date').value || visit.date, notes: $('#notes').value.trim() });
+    await E.saveTrap(visit, t);
+    if (trap) await copyToEmptyings(t, trap);
+    where.st.loc = loc;
     trap = t;
     return t;
   }
-  $('#save').onclick = async () => { if (await persist()) nav.go('visit', { uuid: visit.visit_uuid }); };
-  wirePhotos(el, { photos, persist: async () => (await persist())?.entry_uuid, back: (id) => ({ screen: 'trapform', params: { trap_uuid: id } }) });
+
+  function done(t) {
+    const tag = S.tagText(t.sub_location, t.trap_label);
+    const box = $('#done-view');
+    nextTrapNumber(visit, t.trap_type, t.sub_location).then((n) => {
+      box.innerHTML = `<div>Trap set. Write this on the tag:</div><div class="biglabel" id="biglabel">${esc(tag)}</div>
+        <div class="note">${t.cups ? `${t.cups} ${lc(S.cupsWord(t.trap_type))} · ` : ''}set ${fmtDate(t.set_date)}</div>
+        <div class="hint">Stored as: Sub-location: ${esc(t.sub_location || '(none)')} · Trap: ${esc(t.trap_label)} · Type: ${esc(t.trap_type)}${t.cups ? ` · ${S.cupsWord(t.trap_type)}: ${t.cups}` : ''} · Grid ref: ${esc(spacedRef(t.grid_ref))}</div>
+        <div class="btnrow"><button type="button" class="trap" id="next-trap">Next trap (${esc(S.tagText(t.sub_location, S.trapLabel(t.trap_type, n)))})</button><button type="button" class="primary" id="done">Done</button></div>
+        <div class="hint">Next trap keeps the type, goes up by one, and asks for a new position.</div>`;
+      box.querySelector('#next-trap').onclick = () => nav.go('trapform', { visit_uuid: visit.visit_uuid, type: t.trap_type, sub: t.sub_location });
+      box.querySelector('#done').onclick = () => nav.go('visit', { uuid: visit.visit_uuid });
+      box.hidden = false;
+      $('#form-view').hidden = true;
+      document.querySelector('main').scrollTop = 0;
+    });
+    nav.state.banner?.();
+  }
+
+  let saving = false;
+  $('#set').onclick = async () => {
+    if (saving) return;
+    saving = true;
+    const editing = !!trap && !params.fresh;
+    const before = trap?.trap_label;
+    const t = await persist();
+    saving = false;
+    if (!t) return;
+    if (editing && before === t.trap_label) nav.go('visit', { uuid: visit.visit_uuid });
+    else done(t);
+  };
+  $('#trap-photo').onclick = async () => {
+    const isNew = !trap || params.fresh;
+    const t = await persist();
+    if (t) await openCamera(t.entry_uuid, { screen: 'trapform', params: { trap_uuid: t.entry_uuid, fresh: isNew || undefined } });
+  };
   $('#del-trap')?.addEventListener('click', async () => {
-    const { emptyings } = await E.trapCounts(trap.entry_uuid);
-    const note = trap.exported_at != null ? ' It was exported before, so the deletion will be listed in the next export.' : '';
-    if (!confirm(`Delete ${trap.trap_label} with ${word(emptyings, 'emptying')}?${note}`)) return;
-    await E.deleteEntry(trap.entry_uuid);
-    nav.go('visit', { uuid: visit.visit_uuid });
+    const n = (await E.emptyingsOf(trap.entry_uuid)).length;
+    const box = $('#del-box');
+    box.hidden = false;
+    box.innerHTML = `<div><b>Delete ${esc(trap.trap_label)}</b> with ${plural(n, 'emptying')}?${trap.exported_at != null ? ' It was exported before, so the deletion will be listed in the next export.' : ''}</div>
+      <div class="btnrow"><button type="button" class="danger" id="del-go">Delete</button><button type="button" class="cancel" id="del-no">Cancel</button></div>`;
+    box.querySelector('#del-no').onclick = () => { box.hidden = true; };
+    box.querySelector('#del-go').onclick = async () => { await E.deleteEntry(trap.entry_uuid); nav.go('visit', { uuid: visit.visit_uuid }); };
+    box.scrollIntoView({ block: 'nearest' });
   });
+  await paint();
 }
 
-// params: { trap_uuid, visit_uuid } for a new emptying; { entry_uuid } to edit one; fresh as for samples
-export async function renderEmptying(el, params = {}) {
-  let em = params.entry_uuid ? await db.entries.get(params.entry_uuid) : null;
-  const trap = await db.entries.get(em ? em.trap_uuid : params.trap_uuid);
-  const visit = await db.visits.get(em ? em.visit_uuid : params.visit_uuid);
-  if (!visit) return nav.go('visits');
-  const photos = em ? await store.recordPhotos(em.entry_uuid) : [];
-  const fresh = !!params.fresh;
-  const label = em?.trap_label || trap?.trap_label || '';
-  const start = em ? em.period_start : trap?.last_emptied || trap?.set_date || '';
-  const have = new Set((em?.condition || 'OK').split('; '));
-  el.innerHTML = `
-    <p><button id="back">‹ ${esc(visit.visit_ref)}</button></p>
-    <h2>${em ? 'Edit emptying' : 'Empty trap'} <span class="note">${esc(visit.site_name)}</span></h2>
-    <div class="biglabel small">${esc(label)}</div>
-    <p class="note">${esc(em?.grid_ref || trap?.grid_ref || '')} · set ${fmtDate(em?.set_date || trap?.set_date)} · this period ${fmtDate(start)} to ${fmtDate(em?.date || visit.date)}</p>
-    <h3>Condition</h3>
-    ${S.CONDITIONS.map((c, i) => `<label class="check"><input type="checkbox" class="cond" id="cond-${i}" value="${esc(c)}" ${have.has(c) ? 'checked' : ''}> ${esc(c)}</label>`).join('')}
-    <label class="check"><input type="checkbox" id="taken" ${em?.taken_up === 'yes' ? 'checked' : ''}> Taken up</label>
-    ${photosHtml(photos)}
-    <label for="notes">Notes</label>
-    <textarea id="notes" rows="3">${esc(em?.notes || '')}</textarea>
-    <p class="bad" id="msg"></p>
-    <p><button class="primary" id="save">Save</button></p>
-    ${em ? '<p><button class="danger" id="del-empty">Delete emptying</button></p>' : ''}
-    <div class="log" id="item-log">${esc(params.note || '')}</div>`;
-  const $ = (s) => el.querySelector(s);
-  const toVisit = () => nav.go('visit', { uuid: visit.visit_uuid });
-  $('#back').onclick = toVisit;
-
-  async function persist() {
-    const cond = S.CONDITIONS.filter((_, i) => $(`#cond-${i}`).checked);
-    if (!cond.length) { $('#msg').textContent = 'Tick at least one condition.'; return null; }
-    const isNew = !em;
-    const e = em || (await E.newEmptying(trap, visit));
-    if (isNew) e.label = S.emptyLabel(trap.trap_label, visit.date);
-    Object.assign(e, { condition: cond.join('; '), taken_up: $('#taken').checked ? 'yes' : '', notes: $('#notes').value.trim() });
-    await E.saveEmptying(e, isNew);
-    em = e;
-    return e;
+// A corrected trap carries its place, label and set date to its emptyings (they are copies)
+async function copyToEmptyings(t, before) {
+  const same = ['grid_ref', 'lat', 'lon', 'trap_label', 'sub_location', 'set_date'].every((k) => t[k] === before[k]);
+  if (same) return;
+  for (const m of await E.emptyingsOf(t.entry_uuid)) {
+    E.applyLoc(m, E.placeOf(t));
+    Object.assign(m, { trap_label: t.trap_label, sub_location: t.sub_location, set_date: t.set_date,
+      period_start: m.period_start === before.set_date || m.period_start < t.set_date ? t.set_date : m.period_start,
+      label: S.emptyLabel(t.sub_location, t.trap_label, m.date) });
+    await E.saveEntry(m);
   }
-  $('#save').onclick = async () => {
-    const wasNew = !em;
-    const e = await persist();
-    if (!e) return;
-    if (wasNew || fresh) {
-      await renderLabelView(el, { heading: 'Emptying saved', label: e.label, site: visit.site_name,
-        actions: [{ id: 'to-visit', text: `Back to ${visit.visit_ref}`, primary: true, run: toVisit }] });
-    } else toVisit();
-  };
-  wirePhotos(el, { photos, persist: async () => (await persist())?.entry_uuid, back: (id) => ({ screen: 'empty', params: { entry_uuid: id, fresh: fresh || !params.entry_uuid } }) });
-  $('#del-empty')?.addEventListener('click', async () => {
-    const note = em.exported_at != null ? ' It was exported before, so the deletion will be listed in the next export.' : '';
-    if (!confirm(`Delete the emptying ${em.label}?${note}`)) return;
-    await E.deleteEntry(em.entry_uuid);
-    toVisit();
-  });
 }

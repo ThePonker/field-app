@@ -5,6 +5,7 @@ import { db, getKV, setKV, recordResult } from './db.js';
 import { isChanged } from './store.js';
 import { localStamp, offsetStamp, fileStamp } from './util.js';
 import { formFiles } from './export_forms.js';
+import { settlePending } from './locate.js';
 
 const RECORD_COLS = ['record_uuid', 'record_ref', 'visit_uuid', 'device', 'mode', 'project_name', 'client',
   'site_name', 'date', 'time', 'species_name', 'species_tvk', 'common_name', 'order_name', 'family', 'taxon_rank',
@@ -12,8 +13,12 @@ const RECORD_COLS = ['record_uuid', 'record_ref', 'visit_uuid', 'device', 'mode'
   'trap_number', 'trap_entry_uuid', 'grid_ref', 'gridref_precision_m', 'gridref_source', 'lat', 'lon',
   'gps_accuracy_m', 'vice_county', 'vc_number', 'recorder', 'determiner', 'comment', 'keep_flag', 'photo_files',
   'created_at', 'updated_at'];
-const VISIT_COLS = ['visit_uuid', 'visit_ref', 'device', 'mode', 'job_name', 'project_name', 'client', 'embargo_until',
-  'site_name', 'site_gridref', 'date', 'start_time', 'end_time', 'recorder', 'notes', 'created_at', 'updated_at'];
+const VISIT_COLS = ['visit_uuid', 'visit_ref', 'device', 'mode', 'job_id', 'job_name', 'project_name', 'client', 'embargo_until',
+  'site_name', 'site_gridref', 'date', 'start_time', 'end_time', 'recorder', 'notes', 'created_at', 'updated_at', 'weather_temp_start',
+  'weather_wind_start', 'weather_cloud_start', 'weather_temp_end', 'weather_wind_end', 'weather_cloud_end', 'weather_notes', 'job_visit_number'];
+
+// Personal visits have no weather
+const visitRow = (v) => (v.mode === 'Commercial' ? v : { ...v, ...Object.fromEntries(VISIT_COLS.filter((c) => c.startsWith('weather_')).map((c) => [c, ''])) });
 const PHOTO_COLS = ['photo_uuid', 'file_name', 'owner_type', 'owner_uuid', 'question_name', 'taken_at', 'lat', 'lon'];
 const DELETION_COLS = ['item_uuid', 'item_type', 'item_ref', 'deleted_at'];
 export const COLUMNS = { records: RECORD_COLS, visits: VISIT_COLS, photos: PHOTO_COLS, deletions: DELETION_COLS };
@@ -63,6 +68,7 @@ export const isEmpty = (s) => !s.visits.length && !s.recs.length && !s.ents.leng
 
 // Build the package as a set of named files.
 export async function buildFiles(scope = null) {
+  await settlePending(true);
   const device = await getKV('device', 'W');
   const sel = await select(scope);
   const { visits, recs, photos, deletions } = sel;
@@ -76,31 +82,32 @@ export async function buildFiles(scope = null) {
   const rowBy = new Map(sel.rows.map((r) => [r.row_uuid, entBy.get(r.parent_uuid)]));
   const placeOf = (p) => recBy.get(p.owner_uuid) || entBy.get(p.owner_uuid) || rowBy.get(p.owner_uuid);
   const photoRows = photos.map((p) => ({ photo_uuid: p.uuid, file_name: p.file_name, owner_type: p.owner_type || 'record', owner_uuid: p.owner_uuid,
-    question_name: p.owner_type && p.owner_type !== 'record' ? 'photo' : '', taken_at: asLocal(p.taken_at), lat: placeOf(p)?.lat, lon: placeOf(p)?.lon }));
+    question_name: p.owner_type && p.owner_type !== 'record' ? 'photo' : '', taken_at: asLocal(p.taken_at),
+    lat: p.gallery ? p.lat : placeOf(p)?.lat, lon: p.gallery ? p.lon : placeOf(p)?.lon }));
   for (const p of photos) files[`photos/${p.file_name}`] = new Uint8Array(await p.blob.arrayBuffer());
   const recRows = recs.sort((a, b) => a.created_at.localeCompare(b.created_at)).map((r) => {
     const v = visitBy.get(r.visit_uuid) || {};
     const own = (photosOf.get(r.record_uuid) || []).sort((a, b) => a.seq - b.seq);
     return { ...r, device: v.device || r.device, mode: v.mode, project_name: v.project_name, client: v.client,
-      site_name: v.site_name, date: v.date, vice_county: '', vc_number: '', photo_files: own.map((p) => p.file_name).join('; ') };
+      site_name: v.site_name, date: v.date, certainty: '', trap_number: '', trap_entry_uuid: '', keep_flag: '', vice_county: '', vc_number: '', photo_files: own.map((p) => p.file_name).join('; ') };
   });
   const scopeText = scope?.visit ? `re-export of visit ${visitBy.get(scope.visit)?.visit_ref}` : 'since last export';
   const lists = JSON.parse((await getKV('pack_lists.json')) || '{}');
   const forms = formFiles(sel, photosOf, lists);
   Object.assign(files, forms.files);
   const counts = { visits: visits.length, records: recs.length, form_entries: sel.ents.length, repeat_rows: sel.rows.length, photos: photoRows.length, deletions: deletions.length };
-  const manifest = { format: 'flauna-field-export', format_version: 1, app_version: __APP_VERSION__, device,
+  const manifest = { format: 'excursio-export', format_version: 1, app_version: __APP_VERSION__, device,
     export_uuid: crypto.randomUUID(), exported_at: offsetStamp(now), scope: scopeText,
     uksi_pack_date: (await getKV('pack_manifest'))?.uksi_db_date || '', forms: forms.forms, counts };
   files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));
-  files['visits.csv'] = csv(VISIT_COLS, visits.sort((a, b) => a.created_at.localeCompare(b.created_at)));
+  files['visits.csv'] = csv(VISIT_COLS, visits.sort((a, b) => a.created_at.localeCompare(b.created_at)).map(visitRow));
   files['records.csv'] = csv(RECORD_COLS, recRows);
   files['photos.csv'] = csv(PHOTO_COLS, photoRows);
   if (deletions.length) files['deletions.csv'] = csv(DELETION_COLS, deletions);
   files['points.geojson'] = strToU8(JSON.stringify({ type: 'FeatureCollection', features: [...recRows
     .filter((r) => r.lat !== '' && r.lat != null).map((r) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
       properties: { kind: 'record', ref: r.record_ref, name: r.species_name, grid_ref: r.grid_ref } })), ...forms.geo] }));
-  return { name: `Field_${device}_${fileStamp(now)}.zip`, files, counts, scope: scopeText, builtAt: now.getTime(),
+  return { name: `Excursio_${device}_${fileStamp(now)}.zip`, files, counts, scope: scopeText, builtAt: now.getTime(),
     marks: { visits: visits.map((v) => v.visit_uuid), records: recs.map((r) => r.record_uuid), entries: sel.ents.map((e) => e.entry_uuid), rows: sel.rows.map((r) => r.row_uuid),
       photos: photos.map((p) => p.uuid), deletions: deletions.map((d) => d.item_uuid) } };
 }
