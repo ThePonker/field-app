@@ -253,7 +253,6 @@ def run(ph, ctx, base):
     ph.select_option("#job", label="Hook")
     time.sleep(0.3)
     check(ph.input_value("#vno") == "1" and "starts at 1" in ph.text("#trip-hint"), "old pack: Visit no. starts at 1")
-    check(ph.locator("#pjobs option").count() == 1, "old pack: the only Personal job offered is the standing one")
 
     # ------------------------------------------------------------------ the new-style pack
     open_packs(ph, "pack_new.zip")
@@ -317,7 +316,7 @@ def run(ph, ctx, base):
     ph.fill("#site", "Home wood")
     ph.has("#trip-hint", "visit 3")
     check(ph.input_value("#vno") == "3" and not ph.seen("#weather-box"), "Personal: number by job + site; no weather")
-    check(ph.locator("#pjobs option[value='Garden study']").count() == 1, "Personal jobs from the pack are offered")
+    check(ph.locator("#pjob, #pjobs").count() == 0 and not ph.seen("#client"), "0.4.3: Personal asks for no Data Entry job")
     ph.click("#m-commercial")
     ph.fill("#site", "murrell  green")  # 0.4.1: saved as the known spelling
     ph.has("#trip-hint", "visit 2")
@@ -688,7 +687,7 @@ def run(ph, ctx, base):
     ph.tab("record")
     ph.wait_for_selector("#sp-q")
     pv = next(v for v in ph.rows("visits") if not v["end_time"])
-    check((pv["mode"], pv["site_name"], pv["date"], pv["job_id"]) == ("Personal", "", TODAY.isoformat(), 1), "Record tab starts a Personal visit, no site name")
+    check((pv["mode"], pv["site_name"], pv["date"], pv["job_id"]) == ("Personal", "", TODAY.isoformat(), ""), "Record tab starts a Personal visit, no site name, no job (0.4.3)")
     r = ph.add("Nebria")
     ph.wait_for_selector(".rec.noref", timeout=20000)
     check(ph.records()[-1]["grid_ref"] == "" and ph.evaluate("getComputedStyle(document.querySelector('.rec.noref .bad')).color") != "", "no fix and no site ref: no grid ref, shown in red")
@@ -776,8 +775,8 @@ def run(ph, ctx, base):
           ("11", "Hook", "Hook", "Client A", "2027-06-01", "Murrell Green", "SU7453", "2"), "Commercial visit row: job from the pack, number 2")
     check((a["weather_temp_start"], a["weather_wind_start"], a["weather_cloud_start"], a["weather_temp_end"], a["weather_wind_end"], a["weather_cloud_end"], a["weather_notes"]) ==
           ("12", "2", "4", "15", "3", "8", 'ground wet, "very" wet') and a["end_time"], "weather start and end, bare numbers")
-    check((b["mode"], b["job_name"], b["project_name"], b["client"], b["site_name"], b["weather_temp_start"]) == ("Personal", "", "", "", "Fingle Woods", "") and c["end_time"] == "",
-          "Personal visit row: blank job name, project, client, weather")
+    check((b["mode"], b["job_id"], b["job_name"], b["project_name"], b["client"], b["site_name"], b["weather_temp_start"]) == ("Personal", "", "", "", "", "Fingle Woods", "") and c["end_time"] == "",
+          "Personal visit row: blank job id, job name, project, client, weather (0.4.3)")
     recs = {r["record_ref"]: r for r in t["records"]}
     check(all(r["certainty"] == r["trap_number"] == r["trap_entry_uuid"] == r["keep_flag"] == r["vice_county"] == r["vc_number"] == "" for r in t["records"]),
           "certainty, trap, keep and vice-county columns are blank")

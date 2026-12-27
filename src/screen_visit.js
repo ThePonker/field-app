@@ -80,7 +80,7 @@ export async function goRecord() {
   if (!v) {
     const d = { mode: 'Personal', job_name: '', site_name: '', date: todayISO() };
     const jobs = await P.jobs();
-    v = await store.createVisit({ ...d, job_id: P.standingJob(jobs)?.job_id ?? '', recorder: await getKV('default_recorder', ''), job_visit_number: (await visitNumberInfo(d, P.standingJob(jobs))).number });
+    v = await store.createVisit({ ...d, job_id: '', job_name: '', recorder: await getKV('default_recorder', ''), job_visit_number: (await visitNumberInfo(d, P.standingJob(jobs))).number });
   }
   await nav.go('visit', { uuid: v.visit_uuid });
   return document.querySelector('#sp-q')?.focus({ preventScroll: true });

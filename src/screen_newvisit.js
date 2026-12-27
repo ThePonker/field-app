@@ -23,7 +23,6 @@ export async function renderNewVisit(el, { uuid } = {}) {
     commercial.push({ job_id: v.job_id, mode: 'Commercial', name: v.job_name, project_name: v.project_name, client: v.client, embargo_until: v.embargo_until, visits: [], sub_locations: [] });
   }
   const clients = [...new Set(commercial.map((j) => j.client))].sort((a, b) => a.localeCompare(b));
-  const personalJobs = jobs.filter((j) => j.mode === 'Personal').map((j) => j.name);
   const st = { mode: v.mode, unlisted: !!v.unlisted, manual: !!editing, scope: null, number: v.job_visit_number || 1 };
 
   el.innerHTML = `
@@ -48,12 +47,6 @@ export async function renderNewVisit(el, { uuid } = {}) {
           <div>For a job not in the phone pack yet. Type any name you'll recognise. At import you're asked which Data Entry job it belongs to (or to make one).</div>
           <label for="nname">Job name</label><input type="text" id="nname" placeholder="e.g. Hook, second site" value="${esc(v.unlisted ? v.job_name : '')}">
         </div>
-      </div>
-      <div id="personal-box">
-        <label for="pjob">Personal job in Data Entry</label>
-        <input type="text" id="pjob" list="pjobs" autocomplete="off" placeholder="Personal" value="${esc(v.mode === 'Personal' ? v.job_name : '')}">
-        ${datalist('pjobs', ['Personal', ...personalJobs])}
-        <div class="hint">Blank = your standing Personal job. Pick another of your Personal jobs, or type a new name (made in Data Entry only after you confirm at import).</div>
       </div>
       <div id="weather-box" class="card">
         <div class="caps">Weather at start</div>
@@ -94,11 +87,8 @@ export async function renderNewVisit(el, { uuid } = {}) {
   // what the form says the job is
   const jobFields = () => {
     const blank = { job_id: '', job_name: '', project_name: '', client: '', embargo_until: '', unlisted: false };
-    if (st.mode === 'Personal') {
-      const typed = $('#pjob').value.trim();
-      const pj = P.packJobOf(jobs, { mode: 'Personal', job_name: typed, job_id: '' });
-      return { ...blank, job_name: typed, job_id: pj?.job_id ?? '' };
-    }
+    // Personal visits name no Data Entry job: the import makes one per import (doc 85, 27 Dec 23:20)
+    if (st.mode === 'Personal') return blank;
     if (st.unlisted) return { ...blank, job_name: $('#nname').value.trim(), unlisted: true };
     const j = jobList()[+$('#job').value];
     return j ? { ...blank, job_id: j.job_id, job_name: j.name, project_name: j.project_name, client: j.client, embargo_until: j.embargo_until } : blank;
@@ -148,7 +138,6 @@ export async function renderNewVisit(el, { uuid } = {}) {
     $('#m-commercial').classList.toggle('on', st.mode === 'Commercial');
     $('#commercial-box').hidden = st.mode !== 'Commercial';
     $('#weather-box').hidden = st.mode !== 'Commercial';
-    $('#personal-box').hidden = st.mode !== 'Personal';
     $('#unlisted-box').hidden = !st.unlisted;
     $('#not-listed').textContent = st.unlisted ? 'Use a listed job instead' : 'Job not listed? Type it';
   };
@@ -157,8 +146,8 @@ export async function renderNewVisit(el, { uuid } = {}) {
   $('#not-listed').onclick = () => { st.unlisted = !st.unlisted; paintMode(); number(); };
   $('#client').onchange = () => { fillJobs(''); number(); };
   for (const id of ['#job', '#date']) $(id).onchange = number;
-  for (const id of ['#nname', '#pjob', '#site']) $(id).oninput = number;
-  if (fixed) for (const id of ['#m-personal', '#m-commercial', '#not-listed', '#client', '#job', '#nname', '#pjob', '#vno', '#v-up', '#v-down']) $(id).disabled = true;
+  for (const id of ['#nname', '#site']) $(id).oninput = number;
+  if (fixed) for (const id of ['#m-personal', '#m-commercial', '#not-listed', '#client', '#job', '#nname', '#vno', '#v-up', '#v-down']) $(id).disabled = true;
 
   const recText = () => {
     const r = $('#recorder').value.trim();
