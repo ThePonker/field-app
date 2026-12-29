@@ -129,6 +129,7 @@ async function askLeftOpen() {
   }
   await packs.restore().catch((e) => console.warn('species index', e));
   await locate.settlePending(true);
+  await store.dropEmptyVisits();
   camera.listen();
   const pending = await camera.cameBackAfterReload();     // Android closed the app while the camera was open
   if (pending) {

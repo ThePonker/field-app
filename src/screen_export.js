@@ -4,6 +4,7 @@ import * as nav from './nav.js';
 import * as exporter from './exporter.js';
 import * as locate from './locate.js';
 import * as E from './entries.js';
+import * as store from './store.js';
 import { header } from './ui.js';
 import { esc, fmtDate, fmtWhen, plural } from './util.js';
 
@@ -15,6 +16,7 @@ export async function runExport(route, scope, log) {
 }
 
 export async function renderExport(el) {
+  await store.dropEmptyVisits();
   await locate.settlePending(true);
   const sel = await exporter.select();
   const visits = await db.visits.orderBy('created_at').reverse().toArray();

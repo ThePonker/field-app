@@ -6,6 +6,7 @@ import { sheet, closeSheet, weatherHtml, wireWeather, readWeather } from './ui.j
 import { esc, hhmm, plural } from './util.js';
 
 export async function endSheet(visit) {
+  if (await store.isEmptyRecordTabVisit(visit)) { await store.dropEmptyVisits(); return nav.go('visits'); }   // nothing to keep
   const out = (await E.trapsOut(visit)).length;
   const commercial = visit.mode === 'Commercial';
   const start = [visit.weather_temp_start && `${visit.weather_temp_start} °C`, visit.weather_wind_start && `Beaufort ${visit.weather_wind_start}`,

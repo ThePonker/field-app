@@ -73,7 +73,8 @@ export async function renderVisit(el, { uuid, end, last, at }) {
   if (end && !v.end_time) await endSheet(v);
 }
 
-// The Record tab: the open visit's species box. With none open, a Personal visit starts there and then.
+// The Record tab: the open visit's species box. With none open, a Personal visit starts there and then;
+// if nothing is recorded in it, it is dropped (store.dropEmptyVisits) and never shown or exported.
 export async function goRecord() {
   let v = await store.openVisit();
   if (v && !store.takesRecords(v)) return nav.go('visit', { uuid: v.visit_uuid, end: true });

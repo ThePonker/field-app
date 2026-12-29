@@ -22,6 +22,7 @@ export async function confirmClearOld() {
 }
 
 export async function renderVisits(el) {
+  await store.dropEmptyVisits();
   const visits = await db.visits.orderBy('created_at').reverse().toArray();
   const open = await store.openVisit();
   const done = new Map();

@@ -207,6 +207,26 @@ async function wipeVisits(ids) {
   });
 }
 
+// A Personal visit opened from the Record tab and left with nothing in it (no site name, no records,
+// sample points or traps, never exported) is dropped: on app start, the Visits and Export screens and End visit.
+export async function isEmptyRecordTabVisit(v) {
+  if (!v || v.mode !== 'Personal' || v.site_name || v.exported_at != null) return false;
+  const c = await visitCounts(v.visit_uuid);
+  return !c.records && !c.entries;
+}
+export async function dropEmptyVisits() {
+  const drop = [];
+  for (const v of await db.visits.toArray()) if (await isEmptyRecordTabVisit(v)) drop.push(v);
+  if (!drop.length) return 0;
+  await wipeVisits(drop.map((v) => v.visit_uuid));
+  // Hand back the visit numbers they took when they were the last ones issued, so refs stay without gaps
+  const nums = new Set(drop.map((v) => Number(String(v.visit_ref).split('V')[1]) || 0));
+  let n = await getKV('counter_visit', 0);
+  while (n > 0 && nums.has(n)) n -= 1;
+  await setKV('counter_visit', n);
+  return drop.length;
+}
+
 // Visits fully exported and unchanged since (the one being recorded in is never offered).
 // A visit that set a trap still out is not offered either: it is listed in `kept`.
 export async function clearableVisits() {
